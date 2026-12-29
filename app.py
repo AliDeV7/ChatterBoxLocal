@@ -156,13 +156,34 @@ def make_insert_js(tag):
     }}"""
 
 
+RESTART_OVERLAY_JS = """() => {
+    if (!document.getElementById('chatter-restart-overlay')) {
+        const el = document.createElement('div');
+        el.id = 'chatter-restart-overlay';
+        el.innerHTML = `
+            <div class="restart-card" dir="rtl">
+                <div class="restart-spinner"></div>
+                <div class="restart-title">در حال راه‌اندازی مجدد برنامه...</div>
+                <div class="restart-sub">لطفاً چند ثانیه صبر کنید؛ پس از بالا آمدن کامل سرور، این صفحه به‌صورت خودکار تازه‌سازی می‌شود.</div>
+            </div>`;
+        document.body.appendChild(el);
+    }
+    const checkUp = () => {
+        fetch('/?__ping=' + Date.now(), { cache: 'no-store' })
+            .then(r => { if (r.ok) { window.location.reload(); } else { setTimeout(checkUp, 1000); } })
+            .catch(() => setTimeout(checkUp, 1000));
+    };
+    setTimeout(checkUp, 2000);
+    return [];
+}"""
+
+
 def restart_app():
     def _exit():
         time.sleep(0.5)
         os._exit(42)
     threading.Thread(target=_exit, daemon=True).start()
-    gr.Info('در حال راه‌اندازی مجدد برنامه... پس از چند ثانیه صفحه را Refresh کنید.')
-    return 'Restarting... Please refresh this page in a few seconds. (Only works when launched via Start-Local.bat)'
+    return 'Restarting server...'
 
 
 def open_output_location(file_path):
@@ -541,10 +562,17 @@ CSS = build_font_css() + r'''
 .script-stats .stat-err b {color:#f87171;}
 .script-stats .stat-hint {margin-top:6px; font-size:13.5px; line-height:1.95; color:var(--body-text-color-subdued);}
 .script-stats code {background:rgba(255,255,255,.1); padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
-#tag-guide .label-wrap {direction:rtl; text-align:right; font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important;}
-#tag-guide .label-wrap span {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:15px !important; font-weight:700; text-align:right; flex:1;}
-#tag-guide .tag-scope-note {padding:10px 13px; margin-bottom:8px; border-radius:8px; background:rgba(98,234,213,.1); border-right:3px solid #39bea6; font:400 14px/2 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
-#tag-guide .tag-scope-note code {background:rgba(98,234,213,.16); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
+#tag-guide > button, #tag-guide .label-wrap {overflow:hidden !important;}
+#tag-guide .label-wrap {direction:rtl; text-align:right; min-height:42px; align-items:center !important; font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important;}
+#tag-guide .label-wrap span {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:15px !important; line-height:1.5 !important; font-weight:700; text-align:right; flex:1; overflow:visible !important;}
+#style-bank .bank-hint, #tag-guide .tag-scope-note {padding:10px 13px; margin-bottom:8px; border-radius:8px; background:rgba(98,234,213,.1); border-right:3px solid #39bea6; font:400 13.5px/1.95 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
+#style-bank .bank-hint code, #tag-guide .tag-scope-note code {background:rgba(98,234,213,.16); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:12.5px; direction:ltr; unicode-bidi:embed;}
+#chatter-restart-overlay {position:fixed; inset:0; z-index:99999; display:flex; align-items:center; justify-content:center; background:rgba(7,15,20,.82); backdrop-filter:blur(6px);}
+#chatter-restart-overlay .restart-card {display:flex; flex-direction:column; align-items:center; gap:14px; padding:28px 34px; border-radius:16px; background:#0f1f24; border:1px solid #39bea6; box-shadow:0 18px 48px rgba(0,0,0,.55); max-width:min(420px, 88vw); text-align:center; font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif;}
+#chatter-restart-overlay .restart-spinner {width:42px; height:42px; border-radius:50%; border:4px solid rgba(98,234,213,.22); border-top-color:#62ead5; animation:chatterSpin .85s linear infinite;}
+#chatter-restart-overlay .restart-title {font-size:18px; font-weight:700; color:#eefaf8;}
+#chatter-restart-overlay .restart-sub {font-size:14px; line-height:1.9; color:#b8d4cf;}
+@keyframes chatterSpin {to {transform:rotate(360deg);}}
 #tag-guide .tag-row {display:flex; align-items:center; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.07);}
 #tag-guide .tag-desc {font:400 14.5px/1.95 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
 #tag-guide .tag-desc code {background:rgba(98,234,213,.14); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
@@ -565,7 +593,13 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
         with gr.Column(min_width=0, elem_classes=['panel']):
             gr.HTML('<h2><span>01</span>Voice &amp; settings</h2>')
             audio = gr.Audio(value=str(ref) if ref.exists() else None, type='filepath', label='Reference voice', sources=['upload','microphone'])
-            with gr.Accordion('Saved reference samples (Style Bank)', open=False):
+            with gr.Accordion('Saved reference samples (Style Bank)', open=False, elem_id='style-bank'):
+                gr.HTML(
+                    '<div class="bank-hint" dir="rtl">'
+                    'این بخش برای <b>ذخیره و انتخاب سریع چند فایل صوتی مرجع (Sample)</b> است (مثلاً صدای آرام، هیجانی یا گوینده‌های مختلف).<br>'
+                    'فایل صوتی را بالا آپلود کنید، یک نام بنویسید (مثل <code>Ali-Calm</code>) و <code>Save</code> را بزنید تا با فرمت <code>WAV</code> در پوشه <code>voices/</code> ذخیره شود؛ دفعات بعد فقط از منوی زیر انتخابش کنید.'
+                    '</div>'
+                )
                 with gr.Row():
                     saved_voice = gr.Dropdown(choices=list_saved_voices(), value=None, label='Select saved sample', scale=3, min_width=140)
                     refresh_voices_btn = gr.Button('Refresh', scale=1, min_width=70)
@@ -601,7 +635,7 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             gr.HTML('<h2><span>02</span>Script</h2>')
             text = gr.Textbox(label='One passage per line (≤300 chars)', value=sample, lines=7, max_lines=14, elem_id='script')
             stats_box = gr.HTML(script_stats(sample))
-            with gr.Accordion('؟ راهنمای تگ‌ها (برای درج در محل مکان‌نما کلیک کنید)', open=False, elem_id='tag-guide'):
+            with gr.Accordion('راهنمای تگ‌ها (برای درج در محل مکان‌نما کلیک کنید)', open=False, elem_id='tag-guide'):
                 gr.HTML(
                     '<div class="tag-scope-note" dir="rtl">'
                     'هر تگ از همان نقطه‌ای که قرار می‌گیرد روی متن بعدی اعمال می‌شود تا وقتی که تگ دیگری (مثلاً <code>[Balanced]</code>) بگذارید. '
@@ -627,7 +661,7 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
     for _btn, _tag in tag_buttons:
         _btn.click(None, [text], [text], js=make_insert_js(_tag), queue=False, show_progress='hidden')
     open_out_btn.click(open_output_location, last_output_path, None, queue=False, show_progress='hidden')
-    restart_btn.click(restart_app, None, status, queue=False, show_progress='hidden')
+    restart_btn.click(restart_app, None, status, js=RESTART_OVERLAY_JS, queue=False, show_progress='hidden')
     saved_voice.input(load_saved_voice, saved_voice, audio, queue=False, show_progress='hidden')
     refresh_voices_btn.click(lambda: gr.update(choices=list_saved_voices()), None, saved_voice, queue=False, show_progress='hidden')
     save_voice_btn.click(save_voice_sample, [audio, save_voice_name], [saved_voice, voice_bank_status], queue=False)
