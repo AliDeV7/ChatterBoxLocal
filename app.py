@@ -2,7 +2,7 @@ from preflight import check, MODEL
 check()
 from pathlib import Path
 from datetime import datetime
-import base64, json, os, random, re, shutil, subprocess, tempfile, time, traceback
+import base64, json, os, random, re, shutil, subprocess, tempfile, threading, time, traceback
 import numpy as np
 import torch
 import soundfile as sf
@@ -154,6 +154,15 @@ def make_insert_js(tag):
         }});
         return next;
     }}"""
+
+
+def restart_app():
+    def _exit():
+        time.sleep(0.5)
+        os._exit(42)
+    threading.Thread(target=_exit, daemon=True).start()
+    gr.Info('در حال راه‌اندازی مجدد برنامه... پس از چند ثانیه صفحه را Refresh کنید.')
+    return 'Restarting... Please refresh this page in a few seconds. (Only works when launched via Start-Local.bat)'
 
 
 def open_output_location(file_path):
@@ -528,7 +537,7 @@ CSS = build_font_css() + r'''
 #tag-guide .tag-row {display:flex; align-items:center; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.07);}
 #tag-guide .tag-desc {font:400 14.5px/1.95 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
 #tag-guide .tag-desc code {background:rgba(98,234,213,.14); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
-.fa-btn button, #open-out-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:14.5px !important; direction:rtl;}
+.fa-btn button, #open-out-btn, #restart-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:14.5px !important; direction:rtl;}
 @media(max-width: 880px){#workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #mast .badge {display:none;} .hint-pop {left:auto; right:0; top:26px; transform:none;}}
 @media(max-width: 480px){#workspace .panel {padding:10px;gap:10px;} #mast .brand {gap:9px;} #mast small{font-size:12px;}}
 '''
@@ -593,11 +602,13 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             result = gr.Audio(label='Narration', interactive=False)
             status = gr.Textbox(label='Render details & file path', placeholder='Audio files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
             open_out_btn = gr.Button('باز کردن محل فایل خروجی', size='sm', elem_id='open-out-btn')
+            restart_btn = gr.Button('راه‌اندازی مجدد برنامه (Restart)', size='sm', elem_id='restart-btn')
             last_output_path = gr.State(None)
     text.change(script_stats, text, stats_box, queue=False, show_progress='hidden')
     for _btn, _tag in tag_buttons:
         _btn.click(None, [text], [text], js=make_insert_js(_tag), queue=False, show_progress='hidden')
     open_out_btn.click(open_output_location, last_output_path, None, queue=False, show_progress='hidden')
+    restart_btn.click(restart_app, None, status, queue=False, show_progress='hidden')
     saved_voice.input(load_saved_voice, saved_voice, audio, queue=False, show_progress='hidden')
     refresh_voices_btn.click(lambda: gr.update(choices=list_saved_voices()), None, saved_voice, queue=False, show_progress='hidden')
     save_voice_btn.click(save_voice_sample, [audio, save_voice_name], [saved_voice, voice_bank_status], queue=False)
@@ -609,5 +620,5 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
     inputs = [audio, text, lang, speaker, sample_name, out_format, normalize, save_parts, profile, *controls]
     for action, is_batch in [(button, False), (batch_button, True)]:
         action.click(render, [*inputs, gr.State(is_batch)], [result, status, last_output_path], concurrency_id='gpu', concurrency_limit=1)
-ui.launch(server_name='127.0.0.1', server_port=7860, share=False, inbrowser=True, show_error=True,
+ui.launch(server_name='127.0.0.1', server_port=7860, share=False, inbrowser=os.environ.get('CHATTER_RESTART') != '1', show_error=True,
           css=CSS, theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate', font=['Segoe UI', 'Arial', 'sans-serif'], font_mono=['Consolas', 'monospace']), footer_links=[])
