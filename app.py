@@ -100,6 +100,88 @@ def delete_saved_voice(filename):
     return gr.update(choices=choices, value=None), f'Deleted sample: {filename}'
 
 
+TAG_HELP = [
+    ('[A]', '[Default]',       'حالت پیش‌فرض مدل — متعادل برای تست اولیه (EX 0.50 · CFG 0.50 · T 0.80)'),
+    ('[B]', '[Balanced]',      'روان و طبیعی — بهترین انتخاب برای بیشتر بخش‌های ویدیو (EX 0.50 · CFG 0.20 · T 0.80)'),
+    ('[C]', '[Calm] / [Calm Narrator]', 'آرام، جدی و مطمئن — مناسب توضیح‌های عمیق و جمع‌بندی (EX 0.40 · CFG 0.25 · T 0.70)'),
+    ('[D]', '[Expressive]',    'پرانرژی و احساسی‌تر — مناسب نقاط اوج و داستان‌گویی (EX 0.70 · CFG 0.30 · T 0.80)'),
+    ('[E]', '[Zero] / [Zero CFG]', 'بدون فشار CFG — آزادترین ریتم و کمترین حس رباتیک (EX 0.50 · CFG 0.00 · T 0.80)'),
+    ('[F]', '[Doc] / [Documentary]', 'لحن مستند و حرفه‌ای — دقیق برای اطلاعات و آموزش (EX 0.45 · CFG 0.10 · T 0.70)'),
+    ('[G]', '[Cinematic]',     'سینمایی و حماسی — عالی برای هوک و شروع ویدیو (EX 0.75 · CFG 0.15 · T 0.85)'),
+    ('[H]', '[Controlled]',    'کنترل‌شده و کم‌خطا — مناسب متن‌های حساس و طولانی (EX 0.50 · CFG 0.00 · T 0.65)'),
+    ('[Custom]', '[Custom]',   'بازگشت به مقادیر دستی فعلی روی اسلایدرها'),
+    ('[pause 0.8]', '[pause 800ms]', 'ایجاد مکث سفارشی (۰ تا ۱۰ ثانیه) قبل از جمله بعدی'),
+]
+
+
+def script_stats(text):
+    raw_lines = [s.strip() for s in (text or '').splitlines() if s.strip()]
+    events = parse_script(text or '', 'Custom', (0.5, 0.2, 0.8))
+    spoken = [ev[1] for ev in events if ev[0] == 'line']
+    pauses = sum(1 for ev in events if ev[0] == 'pause')
+    total_chars = sum(len(s) for s in spoken)
+    max_len = max((len(s) for s in spoken), default=0)
+    if max_len > 300:
+        cls, note = 'stat-err', '⚠️ یک یا چند خط از ۳۰۰ کاراکتر بیشتر است!'
+    elif max_len >= 250:
+        cls, note = 'stat-warn', 'نزدیک سقف ۳۰۰ کاراکتر'
+    else:
+        cls, note = 'stat-ok', 'مناسب برای تولید'
+    pause_html = f'<span>مکث‌های سفارشی: <b>{pauses}</b></span>' if pauses else ''
+    return (
+        f'<div class="script-stats" dir="rtl">'
+        f'<div class="stat-row">'
+        f'<span>خط‌های گفتاری: <b>{len(spoken)}</b></span>'
+        f'<span>مجموع کاراکتر: <b>{total_chars}</b></span>'
+        f'<span class="{cls}">بلندترین خط: <b>{max_len} / 300</b> ({note})</span>'
+        f'{pause_html}'
+        f'</div>'
+        f'<div class="stat-hint">با زدن <code>Enter</code>، هر خط جداگانه تولید می‌شود (به‌صورت <code>part-001</code>، <code>part-002</code> و ...) و در فایل نهایی با <b>۰.۲۵ ثانیه</b> سکوت (یا مقدار <code>[pause X]</code>) به هم متصل می‌شود. خط‌های بدون متن (Enter خالی) نادیده گرفته می‌شوند.</div>'
+        f'</div>'
+    )
+
+
+def insert_tag(current_text, tag):
+    current = current_text or ''
+    if not current.strip():
+        new_text = f'{tag} '
+    elif current.endswith('\n'):
+        new_text = f'{current}{tag} '
+    else:
+        new_text = f'{current}\n{tag} '
+    return new_text, script_stats(new_text)
+
+
+def param_header(title, hint_html):
+    return (
+        f'<div class="param-head">'
+        f'<span class="param-title">{title}</span>'
+        f'<span class="hint-wrap" tabindex="0" aria-label="{title} hint">'
+        f'<span class="hint-icon">؟</span>'
+        f'<span class="hint-pop" dir="rtl">{hint_html}</span>'
+        f'</span>'
+        f'</div>'
+    )
+
+
+EX_HINT = (
+    '<b>Exaggeration (شدت احساس و بیان)</b><br>'
+    '• <b>کم (۰.۲۵ تا ۰.۴۵):</b> لحن آرام‌تر، یکنواخت‌تر و جدی‌تر (مناسب مستند و بخش‌های تحلیلی).<br>'
+    '• <b>متوسط (۰.۵۰):</b> طبیعی و متعادل.<br>'
+    '• <b>زیاد (۰.۶۵ تا ۱.۰+):</b> احساس و فرازوفرود بیشتر (هوک و داستان‌گویی). مقادیر خیلی بالا ممکن است غیرطبیعی شوند.'
+)
+CFG_HINT = (
+    '<b>CFG / Pace (پایبندی و کنترل ریتم)</b><br>'
+    '• <b>کم (۰.۰۰ تا ۰.۲۰):</b> ریتم آزادتر، انسانی‌تر و طبیعی‌تر (کمترین حس رباتیک).<br>'
+    '• <b>زیاد (۰.۴۵ تا ۱.۰۰):</b> پایبندی سخت‌گیرانه‌تر به متن و سرعت ثابت‌تر؛ ممکن است لحن کمی خشک شود.'
+)
+TEMP_HINT = (
+    '<b>Temperature (میزان خلاقیت و تنوع)</b><br>'
+    '• <b>کم (۰.۱۰ تا ۰.۶۵):</b> اجرای باثبات‌تر، تکراری‌تر و کم‌خطا.<br>'
+    '• <b>زیاد (۰.۸۰ تا ۱.۱۰):</b> تنوع بیشتر در ادا کردن جمله‌ها (برای جلوگیری از یکنواختی)، ولی خیلی بالا ممکن است ناپایدار شود.'
+)
+
+
 def parse_script(text, default_profile, default_params):
     """Parse lines with optional [A]-[H]/[Calm]/[Custom] profile tags and [pause 0.8] tags.
     Returns a list of ('pause', seconds) and ('line', text, profile_name, (ex, cfg, temp)).
@@ -365,7 +447,24 @@ CSS = r'''
 #render {border:none; border-radius:11px; min-height:48px; background:#5de3c5; color:#072521; font-size:16px; font-weight:700;}
 #render:hover {background:#85f7db;}
 #details textarea {font:13px/1.55 Consolas,monospace; overflow-wrap:anywhere;}
-@media(max-width: 880px){#workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #mast .badge {display:none;}}
+.param-head {display:flex; align-items:center; justify-content:flex-start; gap:8px; margin:2px 0 -8px; padding:0 2px; position:relative;}
+.param-title {font:600 13px/1.4 'Segoe UI',sans-serif; color:var(--body-text-color);}
+.hint-wrap {position:relative; display:inline-flex; align-items:center; cursor:help; outline:none;}
+.hint-icon {display:inline-flex; align-items:center; justify-content:center; width:19px; height:19px; border-radius:50%; background:#173d38; border:1px solid #39bea6; color:#87ffe4; font:700 12px/1 'Segoe UI',Tahoma,sans-serif; transition:background .15s;}
+.hint-wrap:hover .hint-icon, .hint-wrap:focus .hint-icon {background:#245d54;}
+.hint-pop {display:none; position:absolute; left:26px; top:50%; transform:translateY(-50%); width:min(310px, 72vw); padding:10px 12px; border-radius:10px; background:#0f1f24; border:1px solid #39bea6; box-shadow:0 10px 28px rgba(0,0,0,.45); color:#e6f4f1; font:400 12.5px/1.75 'Segoe UI',Tahoma,sans-serif; text-align:right; z-index:999; pointer-events:none;}
+.hint-wrap:hover .hint-pop, .hint-wrap:focus .hint-pop {display:block;}
+.script-stats {margin-top:-6px; padding:8px 11px; border-radius:10px; background:rgba(17,55,50,.35); border:1px solid var(--block-border-color); font:400 12px/1.7 'Segoe UI',Tahoma,sans-serif; color:var(--body-text-color);}
+.script-stats .stat-row {display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center;}
+.script-stats .stat-ok b {color:#62ead5;}
+.script-stats .stat-warn b {color:#facc15;}
+.script-stats .stat-err b {color:#f87171;}
+.script-stats .stat-hint {margin-top:4px; font-size:11.5px; color:var(--body-text-color-subdued);}
+.script-stats code {background:rgba(255,255,255,.08); padding:1px 5px; border-radius:4px; direction:ltr; unicode-bidi:embed;}
+#tag-guide .tag-row {display:flex; align-items:center; justify-content:space-between; gap:10px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,.06);}
+#tag-guide .tag-desc {font:400 12.5px/1.6 'Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
+#tag-guide .tag-desc code {background:rgba(98,234,213,.12); color:#87ffe4; padding:1px 5px; border-radius:4px; direction:ltr; unicode-bidi:embed;}
+@media(max-width: 880px){#workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #mast .badge {display:none;} .hint-pop {left:auto; right:0; top:26px; transform:none;}}
 @media(max-width: 480px){#workspace .panel {padding:10px;gap:10px;} #mast .brand {gap:9px;} #mast small{font-size:12px;}}
 '''
 
@@ -393,20 +492,34 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             with gr.Row(elem_id='fields'):
                 lang = gr.Dropdown(choices=[(f'{name} ({code})', code) for code, name in SUPPORTED_LANGUAGES.items()], value='en', label='Output language', min_width=140, scale=3)
                 seed = gr.Number(value=initial[3], precision=0, minimum=0, maximum=2147483647, label='Seed', min_width=100, scale=2)
-            ex = gr.Slider(0.25, 1.5, value=initial[0], step=0.05, label='Exaggeration')
-            cfg = gr.Slider(0, 1, value=initial[1], step=0.05, label='CFG / Pace')
-            temp = gr.Slider(0.1, 1.2, value=initial[2], step=0.05, label='Temperature')
+            gr.HTML(param_header('Exaggeration', EX_HINT))
+            ex = gr.Slider(0.25, 1.5, value=initial[0], step=0.05, show_label=False)
+            gr.HTML(param_header('CFG / Pace', CFG_HINT))
+            cfg = gr.Slider(0, 1, value=initial[1], step=0.05, show_label=False)
+            gr.HTML(param_header('Temperature', TEMP_HINT))
+            temp = gr.Slider(0.1, 1.2, value=initial[2], step=0.05, show_label=False)
             out_format = gr.Dropdown(choices=list(OUTPUT_FORMATS.keys()), value=DEFAULT_FORMAT, label='Output format & bitrate')
             normalize = gr.Checkbox(value=False, label='Normalize loudness (ffmpeg loudnorm, -16 LUFS)')
         with gr.Column(min_width=0, elem_classes=['panel']):
             gr.HTML('<h2><span>02</span>Script</h2>')
-            text = gr.Textbox(label='One passage per line (≤300 chars) · Tags: [A]–[H], [Calm], [pause 0.8]', value=sample, lines=7, max_lines=14, elem_id='script')
+            text = gr.Textbox(label='One passage per line (≤300 chars)', value=sample, lines=7, max_lines=14, elem_id='script')
+            stats_box = gr.HTML(script_stats(sample))
+            with gr.Accordion('؟ راهنمای تگ‌ها (برای درج در متن کلیک کنید)', open=False, elem_id='tag-guide'):
+                tag_buttons = []
+                for short_tag, long_tag, desc in TAG_HELP:
+                    with gr.Row(elem_classes=['tag-row']):
+                        btn = gr.Button(short_tag, size='sm', scale=0, min_width=105)
+                        gr.HTML(f'<div class="tag-desc" dir="rtl"><code>{short_tag}</code> / <code>{long_tag}</code> — {desc}</div>')
+                        tag_buttons.append((btn, short_tag))
             profile = gr.Radio([*PROFILES, 'Custom'], value=DEFAULT, label='Voice profile · Presets reset seed to 42', elem_id='profiles')
             button = gr.Button('Generate & save audio', variant='primary', elem_id='render')
             batch_button = gr.Button('Generate & save ALL 8 presets (A–H)')
             gr.HTML('<h2><span>03</span>Latest render</h2>')
             result = gr.Audio(label='Narration', interactive=False)
             status = gr.Textbox(label='Render details & file path', placeholder='Audio files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
+    text.change(script_stats, text, stats_box, queue=False, show_progress='hidden')
+    for _btn, _tag in tag_buttons:
+        _btn.click(insert_tag, [text, gr.State(_tag)], [text, stats_box], queue=False, show_progress='hidden')
     saved_voice.input(load_saved_voice, saved_voice, audio, queue=False, show_progress='hidden')
     refresh_voices_btn.click(lambda: gr.update(choices=list_saved_voices()), None, saved_voice, queue=False, show_progress='hidden')
     save_voice_btn.click(save_voice_sample, [audio, save_voice_name], [saved_voice, voice_bank_status], queue=False)
