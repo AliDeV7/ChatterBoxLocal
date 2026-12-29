@@ -277,6 +277,26 @@ INLINE_TOKEN_RE = re.compile(r'\[([^\]]+)\]')
 PAUSE_TOKEN_RE = re.compile(r'^pause[:\s]+(\d+(?:\.\d+)?)\s*(ms|s)?$', re.IGNORECASE)
 
 
+def script_has_profile_tags(text):
+    for m in INLINE_TOKEN_RE.finditer(text or ''):
+        if m.group(1).strip().lower() in TAG_ALIASES:
+            return True
+    return False
+
+
+def on_script_change(text, current_profile):
+    stats_html = script_stats(text)
+    if script_has_profile_tags(text):
+        note = (
+            '<div class="profile-lock-note" dir="rtl">'
+            '🔒 تگ‌های لحن داخل متن فعال هستند؛ اولویت با تگ‌ها است و انتخاب پروفایل روی <code>Custom</code> قفل شده است. '
+            '(برای باز شدن دوباره، تگ‌های لحن را از متن حذف کنید.)'
+            '</div>'
+        )
+        return stats_html, gr.update(value='Custom', interactive=False), note
+    return stats_html, gr.update(interactive=True), ''
+
+
 def parse_script(text, default_profile, default_params):
     """Parse lines with optional inline or leading [Balanced]/[Calm]/[Custom] profile tags and [pause 0.8] tags.
     Returns a list of ('pause', seconds) and ('line', text, profile_name, (ex, cfg, temp)).
@@ -544,6 +564,9 @@ CSS = build_font_css() + r'''
 #profiles label:has(input[type=radio]) {border-radius:9px; padding:9px; font-weight:600;}
 #profiles label:has(input:checked) {background:#113732; border-color:#39bea6;}
 #profiles label:has(input:checked) span {color:#87ffe4 !important;}
+#profiles label:has(input:disabled) {opacity:.62; cursor:not-allowed;}
+.profile-lock-note {margin-top:-6px; padding:8px 12px; border-radius:8px; background:rgba(250,204,21,.1); border-right:3px solid #facc15; font:400 13.5px/1.9 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:#fef3c7;}
+.profile-lock-note code {background:rgba(255,255,255,.1); color:#fde68a; padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; font-size:12.5px; direction:ltr; unicode-bidi:embed;}
 #script textarea {font: 16px/1.65 'Segoe UI',sans-serif !important; padding:14px; height:clamp(185px,26vh,330px) !important; overflow-y:auto !important; resize:vertical; unicode-bidi:plaintext;}
 #render {border:none; border-radius:11px; min-height:48px; background:#5de3c5; color:#072521; font-size:16px; font-weight:700;}
 #render:hover {background:#85f7db;}
@@ -650,6 +673,7 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
                         gr.HTML(f'<div class="tag-desc" dir="rtl"><code>{tag_name}</code> — {desc}</div>')
                         tag_buttons.append((btn, tag_name))
             profile = gr.Radio([*PROFILES, 'Custom'], value=DEFAULT, label='Voice profile · Presets reset seed to 42', elem_id='profiles')
+            profile_lock_note = gr.HTML('')
             button = gr.Button('Generate & save audio', variant='primary', elem_id='render')
             batch_button = gr.Button('Generate & save ALL 8 presets (A–H)')
             gr.HTML('<h2><span>03</span>Latest render</h2>')
@@ -657,7 +681,7 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             status = gr.Textbox(label='Render details & file path', placeholder='Audio files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
             open_out_btn = gr.Button('باز کردن محل فایل خروجی', size='sm', elem_id='open-out-btn')
             last_output_path = gr.State(None)
-    text.change(script_stats, text, stats_box, queue=False, show_progress='hidden')
+    text.change(on_script_change, [text, profile], [stats_box, profile, profile_lock_note], queue=False, show_progress='hidden')
     for _btn, _tag in tag_buttons:
         _btn.click(None, [text], [text], js=make_insert_js(_tag), queue=False, show_progress='hidden')
     open_out_btn.click(open_output_location, last_output_path, None, queue=False, show_progress='hidden')
