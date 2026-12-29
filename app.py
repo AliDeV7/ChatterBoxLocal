@@ -8,6 +8,7 @@ import torch
 import soundfile as sf
 import gradio as gr
 from chatterbox.mtl_tts import ChatterboxMultilingualTTS as TTS, SUPPORTED_LANGUAGES
+from chatterbox.vc import ChatterboxVC
 
 root = Path(__file__).resolve().parent
 out = root / 'outputs'
@@ -19,6 +20,8 @@ sample = "What if everything you knew about the universe was wrong? For centurie
 print('GPU:', torch.cuda.get_device_name(0))
 print('Loading local Multilingual V3:', MODEL)
 model = TTS.from_local(MODEL, device='cuda', t3_model='v3')
+# Reuse the already-loaded S3Gen weights so VC uses zero extra VRAM or downloads.
+vc_model = ChatterboxVC(model.s3gen, device=model.device)
 
 
 # Exaggeration, CFG, temperature, seed. Language belongs to the script.
@@ -277,6 +280,26 @@ INLINE_TOKEN_RE = re.compile(r'\[([^\]]+)\]')
 PAUSE_TOKEN_RE = re.compile(r'^pause[:\s]+(\d+(?:\.\d+)?)\s*(ms|s)?$', re.IGNORECASE)
 
 
+def script_has_profile_tags(text):
+    for m in INLINE_TOKEN_RE.finditer(text or ''):
+        if m.group(1).strip().lower() in TAG_ALIASES:
+            return True
+    return False
+
+
+def on_script_change(text, current_profile):
+    stats_html = script_stats(text)
+    if script_has_profile_tags(text):
+        note = (
+            '<div class="profile-lock-note" dir="rtl">'
+            '🔒 تگ‌های لحن داخل متن فعال هستند؛ اولویت با تگ‌ها است و انتخاب پروفایل روی <code>Custom</code> قفل شده است. '
+            '(برای باز شدن دوباره، تگ‌های لحن را از متن حذف کنید.)'
+            '</div>'
+        )
+        return stats_html, gr.update(value='Custom', interactive=False), note
+    return stats_html, gr.update(interactive=True), ''
+
+
 def parse_script(text, default_profile, default_params):
     """Parse lines with optional inline or leading [Balanced]/[Calm]/[Custom] profile tags and [pause 0.8] tags.
     Returns a list of ('pause', seconds) and ('line', text, profile_name, (ex, cfg, temp)).
@@ -515,6 +538,55 @@ def generate(audio, text, lang, ex, cfg, temp, seed, out_format, normalize, save
     return str(target), f'{time.perf_counter()-start:.1f} s | {size_str} ({out_format}){norm_tag} | Peak PyTorch allocation: {torch.cuda.max_memory_allocated()/2**30:.2f} GiB | {target}'
 
 
+def convert_voice(src_audio, tgt_audio, out_name, out_format, normalize):
+    if not src_audio or not tgt_audio:
+        raise gr.Error('Select both a source audio file and a target voice reference.')
+    ext, _ = OUTPUT_FORMATS.get(out_format, ('wav', None))
+    if (ext != 'wav' or normalize) and not find_ffmpeg():
+        raise gr.Error(f'Cannot use {out_format} / loudness normalization: ffmpeg was not found.')
+    start = time.perf_counter()
+    torch.cuda.reset_peak_memory_stats()
+    src_path, src_tmp = prepare_audio(src_audio)
+    tgt_path, tgt_tmp = prepare_audio(tgt_audio)
+    try:
+        print('VC converting:', Path(src_audio).name, '->', Path(tgt_audio).name)
+        y = vc_model.generate(src_path, target_voice_path=tgt_path).detach().cpu().numpy().reshape(-1)
+    except gr.Error:
+        raise
+    except Exception as e:
+        traceback.print_exc()
+        raise gr.Error(f'{type(e).__name__}: {e}')
+    finally:
+        if src_tmp is not None:
+            src_tmp.unlink(missing_ok=True)
+        if tgt_tmp is not None:
+            tgt_tmp.unlink(missing_ok=True)
+    y = y * (0.98 / max(0.98, float(np.max(np.abs(y)))))
+    today = datetime.now()
+    run = out / f'{today.day:02}_{MONTHS[today.month-1]}_{today.year} _ VC'
+    run.mkdir(parents=True, exist_ok=True)
+    src_stem = safe_name(out_name or Path(src_audio).stem, 'Converted', 48)
+    tgt_stem = safe_name(Path(tgt_audio).stem, 'Target', 32)
+    base = f'{src_stem}_to_{tgt_stem}'
+    index = 1
+    while True:
+        stem = base if index == 1 else f'{base}_{index:02}'
+        target = run / f'{stem}.{ext}'
+        if not target.exists():
+            break
+        index += 1
+    save_audio(target, y, vc_model.sr, out_format, normalize)
+    settings = dict(
+        mode='vc', source=Path(src_audio).name, target_voice=Path(tgt_audio).name,
+        output_format=out_format, normalize_loudness=bool(normalize)
+    )
+    (run / f'{stem}.json').write_text(json.dumps(settings, indent=2, ensure_ascii=False), encoding='utf8')
+    size_kb = target.stat().st_size / 1024
+    size_str = f'{size_kb/1024:.2f} MB' if size_kb >= 1024 else f'{size_kb:.0f} KB'
+    norm_tag = ' | loudnorm' if normalize else ''
+    return str(target), f'VC | {time.perf_counter()-start:.1f} s | {size_str} ({out_format}){norm_tag} | Peak PyTorch allocation: {torch.cuda.max_memory_allocated()/2**30:.2f} GiB | {target}', str(target)
+
+
 CSS = build_font_css() + r'''
 .gradio-container {max-width: 1280px !important; margin: 0 auto !important;
   padding: clamp(12px, 2.2vw, 32px) !important; box-sizing: border-box;}
@@ -528,11 +600,11 @@ CSS = build_font_css() + r'''
 #mast-actions .badge {padding:6px 13px; border-radius:24px; background:#113732; color:#7bf1d7; font:600 12px/1.5 'Segoe UI',sans-serif; white-space:nowrap;}
 #restart-btn {width:auto !important; min-width:0 !important; flex:0 0 auto !important; padding:6px 14px !important; min-height:32px !important; height:32px !important; border-radius:24px !important; background:#182630 !important; border:1px solid #39bea6 !important; color:#87ffe4 !important; font:600 12.5px/1 'Segoe UI',sans-serif !important; white-space:nowrap; box-shadow:none !important; transition:background .15s, border-color .15s;}
 #restart-btn:hover {background:#113732 !important; border-color:#62ead5 !important;}
-#workspace {display:grid !important; grid-template-columns:minmax(340px, 4fr) minmax(0, 7fr); gap:20px; align-items:start;}
-#workspace .panel {min-width:0 !important; gap:14px; padding:clamp(14px,1.6vw,22px); background:var(--block-background-fill); border:1px solid var(--block-border-color); border-radius:18px; box-sizing:border-box; overflow:visible !important;}
-#workspace h2 {font-size:18px; letter-spacing:-.3px; margin:0;}
-#workspace h2 span {display:inline-block; margin-right:10px; color:var(--color-accent); font:600 13px/1.5 monospace;}
-#workspace .form {min-width:0 !important;}
+#workspace, #vc-workspace {display:grid !important; grid-template-columns:minmax(340px, 4fr) minmax(0, 7fr); gap:20px; align-items:start;}
+#workspace .panel, #vc-workspace .panel {min-width:0 !important; gap:14px; padding:clamp(14px,1.6vw,22px); background:var(--block-background-fill); border:1px solid var(--block-border-color); border-radius:18px; box-sizing:border-box; overflow:visible !important;}
+#workspace h2, #vc-workspace h2 {font-size:18px; letter-spacing:-.3px; margin:0;}
+#workspace h2 span, #vc-workspace h2 span {display:inline-block; margin-right:10px; color:var(--color-accent); font:600 13px/1.5 monospace;}
+#workspace .form, #vc-workspace .form {min-width:0 !important;}
 #fields {display:grid !important; grid-template-columns:minmax(0, 3fr) minmax(0, 2fr); gap:12px; align-items:stretch !important;}
 #fields > .param-card {height:100% !important;}
 .param-card {background:var(--block-background-fill); border:1px solid var(--block-border-color); border-radius:12px; padding:10px 12px 10px !important; gap:6px !important; overflow:visible !important; box-sizing:border-box;}
@@ -544,9 +616,12 @@ CSS = build_font_css() + r'''
 #profiles label:has(input[type=radio]) {border-radius:9px; padding:9px; font-weight:600;}
 #profiles label:has(input:checked) {background:#113732; border-color:#39bea6;}
 #profiles label:has(input:checked) span {color:#87ffe4 !important;}
+#profiles label:has(input:disabled) {opacity:.62; cursor:not-allowed;}
+.profile-lock-note {margin-top:-6px; padding:8px 12px; border-radius:8px; background:rgba(250,204,21,.1); border-right:3px solid #facc15; font:400 13.5px/1.9 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:#fef3c7;}
+.profile-lock-note code {background:rgba(255,255,255,.1); color:#fde68a; padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; font-size:12.5px; direction:ltr; unicode-bidi:embed;}
 #script textarea {font: 16px/1.65 'Segoe UI',sans-serif !important; padding:14px; height:clamp(185px,26vh,330px) !important; overflow-y:auto !important; resize:vertical; unicode-bidi:plaintext;}
-#render {border:none; border-radius:11px; min-height:48px; background:#5de3c5; color:#072521; font-size:16px; font-weight:700;}
-#render:hover {background:#85f7db;}
+#render, #vc-render {border:none; border-radius:11px; min-height:48px; background:#5de3c5; color:#072521; font-size:16px; font-weight:700;}
+#render:hover, #vc-render:hover {background:#85f7db;}
 #details textarea {font:13px/1.55 Consolas,monospace; overflow-wrap:anywhere;}
 .param-head {display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0; padding:0; position:relative;}
 .param-pill {display:inline-flex; align-items:center; padding:3px 9px; border-radius:6px; background:#14866d; color:#f0fffa; font:600 12.5px/1.4 'Segoe UI',sans-serif; letter-spacing:.1px;}
@@ -565,8 +640,8 @@ CSS = build_font_css() + r'''
 #tag-guide > button, #tag-guide .label-wrap {overflow:hidden !important;}
 #tag-guide .label-wrap {direction:rtl; text-align:right; min-height:42px; align-items:center !important; font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important;}
 #tag-guide .label-wrap span {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:15px !important; line-height:1.5 !important; font-weight:700; text-align:right; flex:1; overflow:visible !important;}
-#style-bank .bank-hint, #tag-guide .tag-scope-note {padding:10px 13px; margin-bottom:8px; border-radius:8px; background:rgba(98,234,213,.1); border-right:3px solid #39bea6; font:400 13.5px/1.95 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
-#style-bank .bank-hint code, #tag-guide .tag-scope-note code {background:rgba(98,234,213,.16); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:12.5px; direction:ltr; unicode-bidi:embed;}
+#style-bank .bank-hint, #tag-guide .tag-scope-note, .vc-hint {padding:10px 13px; margin-bottom:8px; border-radius:8px; background:rgba(98,234,213,.1); border-right:3px solid #39bea6; font:400 13.5px/1.95 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
+#style-bank .bank-hint code, #tag-guide .tag-scope-note code, .vc-hint code {background:rgba(98,234,213,.16); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:12.5px; direction:ltr; unicode-bidi:embed;}
 #chatter-restart-overlay {position:fixed; inset:0; z-index:99999; display:flex; align-items:center; justify-content:center; background:rgba(7,15,20,.82); backdrop-filter:blur(6px);}
 #chatter-restart-overlay .restart-card {display:flex; flex-direction:column; align-items:center; gap:14px; padding:28px 34px; border-radius:16px; background:#0f1f24; border:1px solid #39bea6; box-shadow:0 18px 48px rgba(0,0,0,.55); max-width:min(420px, 88vw); text-align:center; font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif;}
 #chatter-restart-overlay .restart-spinner {width:42px; height:42px; border-radius:50%; border:4px solid rgba(98,234,213,.22); border-top-color:#62ead5; animation:chatterSpin .85s linear infinite;}
@@ -576,8 +651,8 @@ CSS = build_font_css() + r'''
 #tag-guide .tag-row {display:flex; align-items:center; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.07);}
 #tag-guide .tag-desc {font:400 14.5px/1.95 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
 #tag-guide .tag-desc code {background:rgba(98,234,213,.14); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
-.fa-btn button, #open-out-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:14.5px !important; direction:rtl;}
-@media(max-width: 880px){#workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #fields {grid-template-columns:minmax(0,1fr);} #mast-actions .badge {display:none;} .hint-pop {left:auto; right:0; top:26px; transform:none;}}
+.fa-btn button, #open-out-btn, #vc-open-out-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:14.5px !important; direction:rtl;}
+@media(max-width: 880px){#workspace, #vc-workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #fields {grid-template-columns:minmax(0,1fr);} #mast-actions .badge {display:none;} .hint-pop {left:auto; right:0; top:26px; transform:none;}}
 @media(max-width: 480px){#workspace .panel {padding:10px;gap:10px;} #mast .brand {gap:9px;} #mast small{font-size:12px;}}
 '''
 
@@ -589,75 +664,105 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
         with gr.Row(elem_id='mast-actions'):
             restart_btn = gr.Button('↻  Restart', size='sm', elem_id='restart-btn', scale=0, min_width=95)
             gr.HTML('<div class="badge">● &nbsp; Local GPU &nbsp; / &nbsp; CUDA</div>')
-    with gr.Row(elem_id='workspace'):
-        with gr.Column(min_width=0, elem_classes=['panel']):
-            gr.HTML('<h2><span>01</span>Voice &amp; settings</h2>')
-            audio = gr.Audio(value=str(ref) if ref.exists() else None, type='filepath', label='Reference voice', sources=['upload','microphone'])
-            with gr.Accordion('Saved reference samples (Style Bank)', open=False, elem_id='style-bank'):
-                gr.HTML(
-                    '<div class="bank-hint" dir="rtl">'
-                    'این بخش برای <b>ذخیره و انتخاب سریع چند فایل صوتی مرجع (Sample)</b> است (مثلاً صدای آرام، هیجانی یا گوینده‌های مختلف).<br>'
-                    'فایل صوتی را بالا آپلود کنید، یک نام بنویسید (مثل <code>Ali-Calm</code>) و <code>Save</code> را بزنید تا با فرمت <code>WAV</code> در پوشه <code>voices/</code> ذخیره شود؛ دفعات بعد فقط از منوی زیر انتخابش کنید.'
-                    '</div>'
-                )
-                with gr.Row():
-                    saved_voice = gr.Dropdown(choices=list_saved_voices(), value=None, label='Select saved sample', scale=3, min_width=140)
-                    refresh_voices_btn = gr.Button('Refresh', scale=1, min_width=70)
-                with gr.Row():
-                    save_voice_name = gr.Textbox(label='Save current as', placeholder='e.g. Ali-Calm', scale=3, min_width=120)
-                    save_voice_btn = gr.Button('Save', scale=1, min_width=65)
-                delete_voice_btn = gr.Button('Delete selected', size='sm')
-                voice_bank_status = gr.Markdown('')
-            speaker = gr.Textbox(label='Speaker ID (optional, for filenames)', placeholder='e.g. Ali-01')
-            sample_name = gr.Textbox(label='Sample Name (optional, without extension)', placeholder='Blank = reference filename')
-            initial = PROFILES[DEFAULT]
-            with gr.Row(elem_id='fields'):
-                with gr.Column(min_width=140, scale=3, elem_classes=['param-card']):
-                    gr.HTML(param_header('Output language'))
-                    lang = gr.Dropdown(choices=[(f'{name} ({code})', code) for code, name in SUPPORTED_LANGUAGES.items()], value='en', show_label=False)
-                with gr.Column(min_width=100, scale=2, elem_classes=['param-card']):
-                    gr.HTML(param_header('Seed', SEED_HINT))
-                    seed = gr.Number(value=initial[3], precision=0, minimum=0, maximum=2147483647, show_label=False)
-            with gr.Column(elem_classes=['param-card']):
-                gr.HTML(param_header('Exaggeration', EX_HINT))
-                ex = gr.Slider(0.25, 1.5, value=initial[0], step=0.05, show_label=False)
-            with gr.Column(elem_classes=['param-card']):
-                gr.HTML(param_header('CFG / Pace', CFG_HINT))
-                cfg = gr.Slider(0, 1, value=initial[1], step=0.05, show_label=False)
-            with gr.Column(elem_classes=['param-card']):
-                gr.HTML(param_header('Temperature', TEMP_HINT))
-                temp = gr.Slider(0.1, 1.2, value=initial[2], step=0.05, show_label=False)
-            with gr.Column(elem_classes=['output-card']):
-                out_format = gr.Dropdown(choices=list(OUTPUT_FORMATS.keys()), value=DEFAULT_FORMAT, label='Output format & bitrate')
-                normalize = gr.Checkbox(value=False, label='Normalize loudness (ffmpeg loudnorm, -16 LUFS)')
-                save_parts = gr.Checkbox(value=False, label='Also save separate part files')
-        with gr.Column(min_width=0, elem_classes=['panel']):
-            gr.HTML('<h2><span>02</span>Script</h2>')
-            text = gr.Textbox(label='One passage per line (≤300 chars)', value=sample, lines=7, max_lines=14, elem_id='script')
-            stats_box = gr.HTML(script_stats(sample))
-            with gr.Accordion('راهنمای تگ‌ها (برای درج در محل مکان‌نما کلیک کنید)', open=False, elem_id='tag-guide'):
-                gr.HTML(
-                    '<div class="tag-scope-note" dir="rtl">'
-                    'هر تگ از همان نقطه‌ای که قرار می‌گیرد روی متن بعدی اعمال می‌شود تا وقتی که تگ دیگری (مثلاً <code>[Balanced]</code>) بگذارید. '
-                    'اگر می‌خواهید فقط یک جمله <code>[Calm]</code> باشد، بعد از آن دوباره <code>[Balanced]</code> را بگذارید. '
-                    'تگ‌ها هم در اول خط و هم وسط متن کار می‌کنند.'
-                    '</div>'
-                )
-                tag_buttons = []
-                for tag_name, desc in TAG_HELP:
-                    with gr.Row(elem_classes=['tag-row']):
-                        btn = gr.Button(tag_name, size='sm', scale=0, min_width=130)
-                        gr.HTML(f'<div class="tag-desc" dir="rtl"><code>{tag_name}</code> — {desc}</div>')
-                        tag_buttons.append((btn, tag_name))
-            profile = gr.Radio([*PROFILES, 'Custom'], value=DEFAULT, label='Voice profile · Presets reset seed to 42', elem_id='profiles')
-            button = gr.Button('Generate & save audio', variant='primary', elem_id='render')
-            batch_button = gr.Button('Generate & save ALL 8 presets (A–H)')
-            gr.HTML('<h2><span>03</span>Latest render</h2>')
-            result = gr.Audio(label='Narration', interactive=False)
-            status = gr.Textbox(label='Render details & file path', placeholder='Audio files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
-            open_out_btn = gr.Button('باز کردن محل فایل خروجی', size='sm', elem_id='open-out-btn')
-            last_output_path = gr.State(None)
-    text.change(script_stats, text, stats_box, queue=False, show_progress='hidden')
+    with gr.Tabs():
+        with gr.Tab('Narration Studio (TTS)'):
+            with gr.Row(elem_id='workspace'):
+                with gr.Column(min_width=0, elem_classes=['panel']):
+                    gr.HTML('<h2><span>01</span>Voice &amp; settings</h2>')
+                    audio = gr.Audio(value=str(ref) if ref.exists() else None, type='filepath', label='Reference voice', sources=['upload','microphone'])
+                    with gr.Accordion('Saved reference samples (Style Bank)', open=False, elem_id='style-bank'):
+                        gr.HTML(
+                            '<div class="bank-hint" dir="rtl">'
+                            'این بخش برای <b>ذخیره و انتخاب سریع چند فایل صوتی مرجع (Sample)</b> است (مثلاً صدای آرام، هیجانی یا گوینده‌های مختلف).<br>'
+                            'فایل صوتی را بالا آپلود کنید، یک نام بنویسید (مثل <code>Ali-Calm</code>) و <code>Save</code> را بزنید تا با فرمت <code>WAV</code> در پوشه <code>voices/</code> ذخیره شود؛ دفعات بعد فقط از منوی زیر انتخابش کنید.'
+                            '</div>'
+                        )
+                        with gr.Row():
+                            saved_voice = gr.Dropdown(choices=list_saved_voices(), value=None, label='Select saved sample', scale=3, min_width=140)
+                            refresh_voices_btn = gr.Button('Refresh', scale=1, min_width=70)
+                        with gr.Row():
+                            save_voice_name = gr.Textbox(label='Save current as', placeholder='e.g. Ali-Calm', scale=3, min_width=120)
+                            save_voice_btn = gr.Button('Save', scale=1, min_width=65)
+                        delete_voice_btn = gr.Button('Delete selected', size='sm')
+                        voice_bank_status = gr.Markdown('')
+                    speaker = gr.Textbox(label='Speaker ID (optional, for filenames)', placeholder='e.g. Ali-01')
+                    sample_name = gr.Textbox(label='Sample Name (optional, without extension)', placeholder='Blank = reference filename')
+                    initial = PROFILES[DEFAULT]
+                    with gr.Row(elem_id='fields'):
+                        with gr.Column(min_width=140, scale=3, elem_classes=['param-card']):
+                            gr.HTML(param_header('Output language'))
+                            lang = gr.Dropdown(choices=[(f'{name} ({code})', code) for code, name in SUPPORTED_LANGUAGES.items()], value='en', show_label=False)
+                        with gr.Column(min_width=100, scale=2, elem_classes=['param-card']):
+                            gr.HTML(param_header('Seed', SEED_HINT))
+                            seed = gr.Number(value=initial[3], precision=0, minimum=0, maximum=2147483647, show_label=False)
+                    with gr.Column(elem_classes=['param-card']):
+                        gr.HTML(param_header('Exaggeration', EX_HINT))
+                        ex = gr.Slider(0.25, 1.5, value=initial[0], step=0.05, show_label=False)
+                    with gr.Column(elem_classes=['param-card']):
+                        gr.HTML(param_header('CFG / Pace', CFG_HINT))
+                        cfg = gr.Slider(0, 1, value=initial[1], step=0.05, show_label=False)
+                    with gr.Column(elem_classes=['param-card']):
+                        gr.HTML(param_header('Temperature', TEMP_HINT))
+                        temp = gr.Slider(0.1, 1.2, value=initial[2], step=0.05, show_label=False)
+                    with gr.Column(elem_classes=['output-card']):
+                        out_format = gr.Dropdown(choices=list(OUTPUT_FORMATS.keys()), value=DEFAULT_FORMAT, label='Output format & bitrate')
+                        normalize = gr.Checkbox(value=False, label='Normalize loudness (ffmpeg loudnorm, -16 LUFS)')
+                        save_parts = gr.Checkbox(value=False, label='Also save separate part files')
+                with gr.Column(min_width=0, elem_classes=['panel']):
+                    gr.HTML('<h2><span>02</span>Script</h2>')
+                    text = gr.Textbox(label='One passage per line (≤300 chars)', value=sample, lines=7, max_lines=14, elem_id='script')
+                    stats_box = gr.HTML(script_stats(sample))
+                    with gr.Accordion('راهنمای تگ‌ها (برای درج در محل مکان‌نما کلیک کنید)', open=False, elem_id='tag-guide'):
+                        gr.HTML(
+                            '<div class="tag-scope-note" dir="rtl">'
+                            'هر تگ از همان نقطه‌ای که قرار می‌گیرد روی متن بعدی اعمال می‌شود تا وقتی که تگ دیگری (مثلاً <code>[Balanced]</code>) بگذارید. '
+                            'اگر می‌خواهید فقط یک جمله <code>[Calm]</code> باشد، بعد از آن دوباره <code>[Balanced]</code> را بگذارید. '
+                            'تگ‌ها هم در اول خط و هم وسط متن کار می‌کنند.'
+                            '</div>'
+                        )
+                        tag_buttons = []
+                        for tag_name, desc in TAG_HELP:
+                            with gr.Row(elem_classes=['tag-row']):
+                                btn = gr.Button(tag_name, size='sm', scale=0, min_width=130)
+                                gr.HTML(f'<div class="tag-desc" dir="rtl"><code>{tag_name}</code> — {desc}</div>')
+                                tag_buttons.append((btn, tag_name))
+                    profile = gr.Radio([*PROFILES, 'Custom'], value=DEFAULT, label='Voice profile · Presets reset seed to 42', elem_id='profiles')
+                    profile_lock_note = gr.HTML('')
+                    button = gr.Button('Generate & save audio', variant='primary', elem_id='render')
+                    batch_button = gr.Button('Generate & save ALL 8 presets (A–H)')
+                    gr.HTML('<h2><span>03</span>Latest render</h2>')
+                    result = gr.Audio(label='Narration', interactive=False)
+                    status = gr.Textbox(label='Render details & file path', placeholder='Audio files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
+                    open_out_btn = gr.Button('باز کردن محل فایل خروجی', size='sm', elem_id='open-out-btn')
+                    last_output_path = gr.State(None)
+        with gr.Tab('Voice Conversion (VC)'):
+            with gr.Row(elem_id='vc-workspace'):
+                with gr.Column(min_width=0, elem_classes=['panel']):
+                    gr.HTML('<h2><span>01</span>Input &amp; target voice</h2>')
+                    gr.HTML(
+                        '<div class="vc-hint" dir="rtl">'
+                        'این تب از مدل داخلی <code>ChatterboxVC</code> (با همان <code>s3gen</code> بارگذاری‌شده و <b>بدون نیاز به VRAM اضافه</b>) استفاده می‌کند.<br>'
+                        '<b>کاربرد:</b> لحن، مکث‌ها و احساس <b>صدای ورودی</b> را حفظ می‌کند و فقط <b>رنگ صدا</b> را به صدای هدف تبدیل می‌کند. (لهجه یا تلفظ را تغییر نمی‌دهد و حذف نویز انجام نمی‌دهد.)'
+                        '</div>'
+                    )
+                    vc_source = gr.Audio(type='filepath', label='Source audio (صدای ورودی که لحنش حفظ می‌شود)', sources=['upload', 'microphone'])
+                    vc_target = gr.Audio(type='filepath', label='Target voice (صدای هدف که رنگ صدایش اعمال می‌شود)', sources=['upload', 'microphone'])
+                    with gr.Row():
+                        vc_saved_target = gr.Dropdown(choices=list_saved_voices(), value=None, label='Quick pick target from Style Bank', scale=3, min_width=140)
+                        vc_refresh_btn = gr.Button('Refresh', scale=1, min_width=70)
+                with gr.Column(min_width=0, elem_classes=['panel']):
+                    gr.HTML('<h2><span>02</span>Output &amp; convert</h2>')
+                    vc_out_name = gr.Textbox(label='Output name (optional, without extension)', placeholder='Blank = source filename')
+                    with gr.Column(elem_classes=['output-card']):
+                        vc_format = gr.Dropdown(choices=list(OUTPUT_FORMATS.keys()), value=DEFAULT_FORMAT, label='Output format & bitrate')
+                        vc_normalize = gr.Checkbox(value=False, label='Normalize loudness (ffmpeg loudnorm, -16 LUFS)')
+                    vc_button = gr.Button('Convert voice', variant='primary', elem_id='vc-render')
+                    gr.HTML('<h2><span>03</span>Converted result</h2>')
+                    vc_result = gr.Audio(label='Converted narration', interactive=False)
+                    vc_status = gr.Textbox(label='Conversion details & file path', placeholder='Converted files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
+                    vc_open_out_btn = gr.Button('باز کردن محل فایل خروجی', size='sm', elem_id='vc-open-out-btn')
+                    vc_last_output_path = gr.State(None)
+    text.change(on_script_change, [text, profile], [stats_box, profile, profile_lock_note], queue=False, show_progress='hidden')
     for _btn, _tag in tag_buttons:
         _btn.click(None, [text], [text], js=make_insert_js(_tag), queue=False, show_progress='hidden')
     open_out_btn.click(open_output_location, last_output_path, None, queue=False, show_progress='hidden')
@@ -673,5 +778,9 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
     inputs = [audio, text, lang, speaker, sample_name, out_format, normalize, save_parts, profile, *controls]
     for action, is_batch in [(button, False), (batch_button, True)]:
         action.click(render, [*inputs, gr.State(is_batch)], [result, status, last_output_path], concurrency_id='gpu', concurrency_limit=1)
+    vc_saved_target.input(load_saved_voice, vc_saved_target, vc_target, queue=False, show_progress='hidden')
+    vc_refresh_btn.click(lambda: gr.update(choices=list_saved_voices()), None, vc_saved_target, queue=False, show_progress='hidden')
+    vc_open_out_btn.click(open_output_location, vc_last_output_path, None, queue=False, show_progress='hidden')
+    vc_button.click(convert_voice, [vc_source, vc_target, vc_out_name, vc_format, vc_normalize], [vc_result, vc_status, vc_last_output_path], concurrency_id='gpu', concurrency_limit=1)
 ui.launch(server_name='127.0.0.1', server_port=7860, share=False, inbrowser=os.environ.get('CHATTER_RESTART') != '1', show_error=True,
           css=CSS, theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate', font=['Segoe UI', 'Arial', 'sans-serif'], font_mono=['Consolas', 'monospace']), footer_links=[])
