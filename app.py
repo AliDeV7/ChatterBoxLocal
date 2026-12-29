@@ -2,7 +2,7 @@ from preflight import check, MODEL
 check()
 from pathlib import Path
 from datetime import datetime
-import json, os, random, re, shutil, subprocess, tempfile, time, traceback
+import base64, json, os, random, re, shutil, subprocess, tempfile, time, traceback
 import numpy as np
 import torch
 import soundfile as sf
@@ -100,18 +100,69 @@ def delete_saved_voice(filename):
     return gr.update(choices=choices, value=None), f'Deleted sample: {filename}'
 
 
+def build_font_css():
+    font_dir = root / 'assets' / 'fonts' / 'yekan-bakh'
+    specs = [
+        ('YekanBakhFaNum-Regular.woff2', 400),
+        ('YekanBakhFaNum-Medium.woff2',  500),
+        ('YekanBakhFaNum-Bold.woff2',    700),
+    ]
+    rules = []
+    for filename, weight in specs:
+        fpath = font_dir / filename
+        if fpath.is_file():
+            b64 = base64.b64encode(fpath.read_bytes()).decode('ascii')
+            rules.append(
+                f"@font-face {{ font-family: 'YekanBakh'; src: url('data:font/woff2;base64,{b64}') format('woff2'); "
+                f"font-weight: {weight}; font-style: normal; font-display: swap; }}"
+            )
+    return '\n'.join(rules)
+
+
 TAG_HELP = [
-    ('[A]', '[Default]',       'حالت پیش‌فرض مدل — متعادل برای تست اولیه (EX 0.50 · CFG 0.50 · T 0.80)'),
-    ('[B]', '[Balanced]',      'روان و طبیعی — بهترین انتخاب برای بیشتر بخش‌های ویدیو (EX 0.50 · CFG 0.20 · T 0.80)'),
-    ('[C]', '[Calm] / [Calm Narrator]', 'آرام، جدی و مطمئن — مناسب توضیح‌های عمیق و جمع‌بندی (EX 0.40 · CFG 0.25 · T 0.70)'),
-    ('[D]', '[Expressive]',    'پرانرژی و احساسی‌تر — مناسب نقاط اوج و داستان‌گویی (EX 0.70 · CFG 0.30 · T 0.80)'),
-    ('[E]', '[Zero] / [Zero CFG]', 'بدون فشار CFG — آزادترین ریتم و کمترین حس رباتیک (EX 0.50 · CFG 0.00 · T 0.80)'),
-    ('[F]', '[Doc] / [Documentary]', 'لحن مستند و حرفه‌ای — دقیق برای اطلاعات و آموزش (EX 0.45 · CFG 0.10 · T 0.70)'),
-    ('[G]', '[Cinematic]',     'سینمایی و حماسی — عالی برای هوک و شروع ویدیو (EX 0.75 · CFG 0.15 · T 0.85)'),
-    ('[H]', '[Controlled]',    'کنترل‌شده و کم‌خطا — مناسب متن‌های حساس و طولانی (EX 0.50 · CFG 0.00 · T 0.65)'),
-    ('[Custom]', '[Custom]',   'بازگشت به مقادیر دستی فعلی روی اسلایدرها'),
-    ('[pause 0.8]', '[pause 800ms]', 'ایجاد مکث سفارشی (۰ تا ۱۰ ثانیه) قبل از جمله بعدی'),
+    ('[Default]',     'پیش‌فرض مدل — متعادل برای تست اولیه (EX 0.50 · CFG 0.50 · T 0.80)'),
+    ('[Balanced]',    'روان و طبیعی — بهترین انتخاب برای بیشتر بخش‌های ویدیو (EX 0.50 · CFG 0.20 · T 0.80)'),
+    ('[Calm]',        'آرام، جدی و مطمئن — مناسب توضیح‌های عمیق و جمع‌بندی (EX 0.40 · CFG 0.25 · T 0.70)'),
+    ('[Expressive]',  'پرانرژی و احساسی‌تر — مناسب نقاط اوج و داستان‌گویی (EX 0.70 · CFG 0.30 · T 0.80)'),
+    ('[Zero CFG]',    'بدون فشار CFG — آزادترین ریتم و کمترین حس رباتیک (EX 0.50 · CFG 0.00 · T 0.80)'),
+    ('[Documentary]', 'لحن مستند و حرفه‌ای — دقیق برای اطلاعات و آموزش (EX 0.45 · CFG 0.10 · T 0.70)'),
+    ('[Cinematic]',   'سینمایی و حماسی — عالی برای هوک و شروع ویدیو (EX 0.75 · CFG 0.15 · T 0.85)'),
+    ('[Controlled]',  'کنترل‌شده و کم‌خطا — مناسب متن‌های حساس و طولانی (EX 0.50 · CFG 0.00 · T 0.65)'),
+    ('[Custom]',      'بازگشت به مقادیر دستی فعلی روی اسلایدرها'),
+    ('[pause 0.8]',   'ایجاد مکث سفارشی (۰ تا ۱۰ ثانیه) قبل از جمله بعدی — مثال: [pause 500ms]'),
 ]
+
+
+def make_insert_js(tag):
+    # Inserts tag at the current cursor/selection inside #script textarea
+    tag_js = json.dumps(tag)
+    return f"""(current) => {{
+        const ta = document.querySelector('#script textarea');
+        const tag = {tag_js} + ' ';
+        if (!ta) return (current || '') + tag;
+        const val = ta.value ?? (current || '');
+        const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : val.length;
+        const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : val.length;
+        const before = val.slice(0, start);
+        const after = val.slice(end);
+        const lead = (before.length > 0 && !/[\\s\\n]$/.test(before)) ? ' ' : '';
+        const next = before + lead + tag + after;
+        const pos = (before + lead + tag).length;
+        requestAnimationFrame(() => {{
+            ta.focus();
+            ta.setSelectionRange(pos, pos);
+        }});
+        return next;
+    }}"""
+
+
+def open_output_location(file_path):
+    target = Path(file_path).resolve() if file_path else None
+    if target and target.is_file():
+        subprocess.Popen(['explorer.exe', f'/select,{target}'])
+        return
+    out.mkdir(parents=True, exist_ok=True)
+    os.startfile(str(out.resolve()))
 
 
 def script_stats(text):
@@ -182,8 +233,12 @@ TEMP_HINT = (
 )
 
 
+INLINE_TOKEN_RE = re.compile(r'\[([^\]]+)\]')
+PAUSE_TOKEN_RE = re.compile(r'^pause[:\s]+(\d+(?:\.\d+)?)\s*(ms|s)?$', re.IGNORECASE)
+
+
 def parse_script(text, default_profile, default_params):
-    """Parse lines with optional [A]-[H]/[Calm]/[Custom] profile tags and [pause 0.8] tags.
+    """Parse lines with optional inline or leading [Balanced]/[Calm]/[Custom] profile tags and [pause 0.8] tags.
     Returns a list of ('pause', seconds) and ('line', text, profile_name, (ex, cfg, temp)).
     """
     events = []
@@ -193,37 +248,32 @@ def parse_script(text, default_profile, default_params):
         line = raw.strip()
         if not line:
             continue
-        # Handle leading profile tag(s) like [D] or [Calm]
-        while True:
-            m = TAG_RE.match(line)
-            if not m:
-                break
-            token = m.group(1).strip().lower()
-            if token in TAG_ALIASES:
-                target_profile = TAG_ALIASES[token]
+        pos = 0
+        for m in INLINE_TOKEN_RE.finditer(line):
+            token = m.group(1).strip()
+            token_lower = token.lower()
+            pm = PAUSE_TOKEN_RE.match(token)
+            if pm:
+                before = line[pos:m.start()].strip()
+                if before:
+                    events.append(('line', before, cur_profile, cur_params))
+                val = float(pm.group(1))
+                unit = (pm.group(2) or 's').lower()
+                secs = max(0.0, min(10.0, val / 1000.0 if unit == 'ms' else val))
+                events.append(('pause', secs))
+                pos = m.end()
+            elif token_lower in TAG_ALIASES:
+                before = line[pos:m.start()].strip()
+                if before:
+                    events.append(('line', before, cur_profile, cur_params))
+                target_profile = TAG_ALIASES[token_lower]
                 cur_profile = target_profile
                 if target_profile == 'Custom':
                     cur_params = default_params
                 else:
                     p = PROFILES[target_profile]
                     cur_params = (p[0], p[1], p[2])
-                line = line[m.end():].strip()
-                continue
-            break
-        if not line:
-            continue
-        # Split inline [pause ...] tags in order
-        pos = 0
-        for pm in PAUSE_RE.finditer(line):
-            before = line[pos:pm.start()].strip()
-            if before:
-                events.append(('line', before, cur_profile, cur_params))
-            val = float(pm.group(1))
-            unit = (pm.group(2) or 's').lower()
-            secs = val / 1000.0 if unit == 'ms' else val
-            secs = max(0.0, min(10.0, secs))
-            events.append(('pause', secs))
-            pos = pm.end()
+                pos = m.end()
         tail = line[pos:].strip()
         if tail:
             events.append(('line', tail, cur_profile, cur_params))
@@ -340,7 +390,7 @@ def render(audio, text, lang, speaker, sample_name, out_format, normalize, profi
         for name, params in jobs.items():
             print('Rendering:', name)
             path, details = generate(audio, text, lang, *params, out_format, normalize, run, label, source, name, allow_profile_tags=not batch)
-            yield path, f'{name} | {details}'
+            yield path, f'{name} | {details}', path
     except gr.Error:
         raise
     except Exception as e:
@@ -425,7 +475,7 @@ def generate(audio, text, lang, ex, cfg, temp, seed, out_format, normalize, run,
     return str(target), f'{time.perf_counter()-start:.1f} s | {size_str} ({out_format}){norm_tag} | Peak PyTorch allocation: {torch.cuda.max_memory_allocated()/2**30:.2f} GiB | {target}'
 
 
-CSS = r'''
+CSS = build_font_css() + r'''
 .gradio-container {max-width: 1280px !important; margin: 0 auto !important;
   padding: clamp(12px, 2.2vw, 32px) !important; box-sizing: border-box;}
 #mast .brand {display:flex; align-items:center; gap:14px; padding:0 0 8px;}
@@ -450,20 +500,25 @@ CSS = r'''
 .param-head {display:flex; align-items:center; justify-content:flex-start; gap:8px; margin:2px 0 -8px; padding:0 2px; position:relative;}
 .param-title {font:600 13px/1.4 'Segoe UI',sans-serif; color:var(--body-text-color);}
 .hint-wrap {position:relative; display:inline-flex; align-items:center; cursor:help; outline:none;}
-.hint-icon {display:inline-flex; align-items:center; justify-content:center; width:19px; height:19px; border-radius:50%; background:#173d38; border:1px solid #39bea6; color:#87ffe4; font:700 12px/1 'Segoe UI',Tahoma,sans-serif; transition:background .15s;}
+.hint-icon {display:inline-flex; align-items:center; justify-content:center; width:19px; height:19px; border-radius:50%; background:#173d38; border:1px solid #39bea6; color:#87ffe4; font:700 12px/1 'YekanBakh','Segoe UI',Tahoma,sans-serif; transition:background .15s;}
 .hint-wrap:hover .hint-icon, .hint-wrap:focus .hint-icon {background:#245d54;}
-.hint-pop {display:none; position:absolute; left:26px; top:50%; transform:translateY(-50%); width:min(310px, 72vw); padding:10px 12px; border-radius:10px; background:#0f1f24; border:1px solid #39bea6; box-shadow:0 10px 28px rgba(0,0,0,.45); color:#e6f4f1; font:400 12.5px/1.75 'Segoe UI',Tahoma,sans-serif; text-align:right; z-index:999; pointer-events:none;}
+.hint-pop {display:none; position:absolute; left:26px; top:50%; transform:translateY(-50%); width:min(320px, 72vw); padding:11px 13px; border-radius:10px; background:#0f1f24; border:1px solid #39bea6; box-shadow:0 10px 28px rgba(0,0,0,.45); color:#e6f4f1; font:400 12.5px/1.85 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; z-index:999; pointer-events:none;}
 .hint-wrap:hover .hint-pop, .hint-wrap:focus .hint-pop {display:block;}
-.script-stats {margin-top:-6px; padding:8px 11px; border-radius:10px; background:rgba(17,55,50,.35); border:1px solid var(--block-border-color); font:400 12px/1.7 'Segoe UI',Tahoma,sans-serif; color:var(--body-text-color);}
+.script-stats {margin-top:-6px; padding:9px 12px; border-radius:10px; background:rgba(17,55,50,.35); border:1px solid var(--block-border-color); font:400 12px/1.8 'YekanBakh','Segoe UI',Tahoma,sans-serif; color:var(--body-text-color);}
 .script-stats .stat-row {display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center;}
 .script-stats .stat-ok b {color:#62ead5;}
 .script-stats .stat-warn b {color:#facc15;}
 .script-stats .stat-err b {color:#f87171;}
 .script-stats .stat-hint {margin-top:4px; font-size:11.5px; color:var(--body-text-color-subdued);}
-.script-stats code {background:rgba(255,255,255,.08); padding:1px 5px; border-radius:4px; direction:ltr; unicode-bidi:embed;}
+.script-stats code {background:rgba(255,255,255,.08); padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; direction:ltr; unicode-bidi:embed;}
+#tag-guide .label-wrap {direction:rtl; text-align:right; font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important;}
+#tag-guide .label-wrap span {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-weight:600; text-align:right; flex:1;}
+#tag-guide .tag-scope-note {padding:7px 10px; margin-bottom:6px; border-radius:8px; background:rgba(98,234,213,.09); border-right:3px solid #39bea6; font:400 12px/1.8 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
+#tag-guide .tag-scope-note code {background:rgba(98,234,213,.14); color:#87ffe4; padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; direction:ltr; unicode-bidi:embed;}
 #tag-guide .tag-row {display:flex; align-items:center; justify-content:space-between; gap:10px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,.06);}
-#tag-guide .tag-desc {font:400 12.5px/1.6 'Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
-#tag-guide .tag-desc code {background:rgba(98,234,213,.12); color:#87ffe4; padding:1px 5px; border-radius:4px; direction:ltr; unicode-bidi:embed;}
+#tag-guide .tag-desc {font:400 12.5px/1.75 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
+#tag-guide .tag-desc code {background:rgba(98,234,213,.12); color:#87ffe4; padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; direction:ltr; unicode-bidi:embed;}
+.fa-btn button, #open-out-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; direction:rtl;}
 @media(max-width: 880px){#workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #mast .badge {display:none;} .hint-pop {left:auto; right:0; top:26px; transform:none;}}
 @media(max-width: 480px){#workspace .panel {padding:10px;gap:10px;} #mast .brand {gap:9px;} #mast small{font-size:12px;}}
 '''
@@ -504,22 +559,32 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             gr.HTML('<h2><span>02</span>Script</h2>')
             text = gr.Textbox(label='One passage per line (≤300 chars)', value=sample, lines=7, max_lines=14, elem_id='script')
             stats_box = gr.HTML(script_stats(sample))
-            with gr.Accordion('؟ راهنمای تگ‌ها (برای درج در متن کلیک کنید)', open=False, elem_id='tag-guide'):
+            with gr.Accordion('؟ راهنمای تگ‌ها (برای درج در محل مکان‌نما کلیک کنید)', open=False, elem_id='tag-guide'):
+                gr.HTML(
+                    '<div class="tag-scope-note" dir="rtl">'
+                    'هر تگ از همان نقطه‌ای که قرار می‌گیرد روی متن بعدی اعمال می‌شود تا وقتی که تگ دیگری (مثلاً <code>[Balanced]</code>) بگذارید. '
+                    'اگر می‌خواهید فقط یک جمله <code>[Calm]</code> باشد، بعد از آن دوباره <code>[Balanced]</code> را بگذارید. '
+                    'تگ‌ها هم در اول خط و هم وسط متن کار می‌کنند.'
+                    '</div>'
+                )
                 tag_buttons = []
-                for short_tag, long_tag, desc in TAG_HELP:
+                for tag_name, desc in TAG_HELP:
                     with gr.Row(elem_classes=['tag-row']):
-                        btn = gr.Button(short_tag, size='sm', scale=0, min_width=105)
-                        gr.HTML(f'<div class="tag-desc" dir="rtl"><code>{short_tag}</code> / <code>{long_tag}</code> — {desc}</div>')
-                        tag_buttons.append((btn, short_tag))
+                        btn = gr.Button(tag_name, size='sm', scale=0, min_width=130)
+                        gr.HTML(f'<div class="tag-desc" dir="rtl"><code>{tag_name}</code> — {desc}</div>')
+                        tag_buttons.append((btn, tag_name))
             profile = gr.Radio([*PROFILES, 'Custom'], value=DEFAULT, label='Voice profile · Presets reset seed to 42', elem_id='profiles')
             button = gr.Button('Generate & save audio', variant='primary', elem_id='render')
             batch_button = gr.Button('Generate & save ALL 8 presets (A–H)')
             gr.HTML('<h2><span>03</span>Latest render</h2>')
             result = gr.Audio(label='Narration', interactive=False)
             status = gr.Textbox(label='Render details & file path', placeholder='Audio files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
+            open_out_btn = gr.Button('باز کردن محل فایل خروجی', size='sm', elem_id='open-out-btn')
+            last_output_path = gr.State(None)
     text.change(script_stats, text, stats_box, queue=False, show_progress='hidden')
     for _btn, _tag in tag_buttons:
-        _btn.click(insert_tag, [text, gr.State(_tag)], [text, stats_box], queue=False, show_progress='hidden')
+        _btn.click(None, [text], [text], js=make_insert_js(_tag), queue=False, show_progress='hidden')
+    open_out_btn.click(open_output_location, last_output_path, None, queue=False, show_progress='hidden')
     saved_voice.input(load_saved_voice, saved_voice, audio, queue=False, show_progress='hidden')
     refresh_voices_btn.click(lambda: gr.update(choices=list_saved_voices()), None, saved_voice, queue=False, show_progress='hidden')
     save_voice_btn.click(save_voice_sample, [audio, save_voice_name], [saved_voice, voice_bank_status], queue=False)
@@ -530,6 +595,6 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
         field.input(lambda: 'Custom', None, profile, queue=False, show_progress='hidden')
     inputs = [audio, text, lang, speaker, sample_name, out_format, normalize, profile, *controls]
     for action, is_batch in [(button, False), (batch_button, True)]:
-        action.click(render, [*inputs, gr.State(is_batch)], [result, status], concurrency_id='gpu', concurrency_limit=1)
+        action.click(render, [*inputs, gr.State(is_batch)], [result, status, last_output_path], concurrency_id='gpu', concurrency_limit=1)
 ui.launch(server_name='127.0.0.1', server_port=7860, share=False, inbrowser=True, show_error=True,
           css=CSS, theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate', font=['Segoe UI', 'Arial', 'sans-serif'], font_mono=['Consolas', 'monospace']), footer_links=[])
