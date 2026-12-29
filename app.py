@@ -215,16 +215,16 @@ def insert_tag(current_text, tag):
     return new_text, script_stats(new_text)
 
 
-def param_header(title, hint_html):
-    return (
-        f'<div class="param-head">'
-        f'<span class="param-title">{title}</span>'
-        f'<span class="hint-wrap" tabindex="0" aria-label="{title} hint">'
-        f'<span class="hint-icon">؟</span>'
-        f'<span class="hint-pop" dir="rtl">{hint_html}</span>'
-        f'</span>'
-        f'</div>'
-    )
+def param_header(title, hint_html=None):
+    hint = ''
+    if hint_html:
+        hint = (
+            f'<span class="hint-wrap" tabindex="0" aria-label="{title} hint">'
+            f'<span class="hint-icon">؟</span>'
+            f'<span class="hint-pop" dir="rtl">{hint_html}</span>'
+            f'</span>'
+        )
+    return f'<div class="param-head"><span class="param-pill">{title}</span>{hint}</div>'
 
 
 EX_HINT = (
@@ -497,17 +497,28 @@ def generate(audio, text, lang, ex, cfg, temp, seed, out_format, normalize, save
 CSS = build_font_css() + r'''
 .gradio-container {max-width: 1280px !important; margin: 0 auto !important;
   padding: clamp(12px, 2.2vw, 32px) !important; box-sizing: border-box;}
-#mast .brand {display:flex; align-items:center; gap:14px; padding:0 0 8px;}
+#mast-row {display:flex !important; align-items:center !important; justify-content:space-between; gap:12px; padding:0 0 8px; flex-wrap:nowrap;}
+#mast-row #mast {flex:1 1 auto; min-width:0;}
+#mast .brand {display:flex; align-items:center; gap:14px; padding:0;}
 #mast svg {width:44px; height:44px; flex:none; border-radius:14px; background:#122f33; color:#62ead5;}
 #mast h1 {font:700 clamp(21px, 2.5vw, 28px)/1.2 'Segoe UI',sans-serif; letter-spacing:-.7px; margin:0; color:var(--body-text-color);}
 #mast small {font:500 13px/1.6 'Segoe UI',sans-serif; color:var(--body-text-color-subdued);}
-#mast .badge {margin-left:auto; padding:6px 12px; border-radius:24px; background:#113732; color:#7bf1d7; font:600 12px/1.5 'Segoe UI',sans-serif;}
+#mast-actions {display:flex !important; align-items:center !important; justify-content:flex-end; gap:10px; flex:0 0 auto !important; width:auto !important; min-width:0 !important;}
+#mast-actions .badge {padding:6px 13px; border-radius:24px; background:#113732; color:#7bf1d7; font:600 12px/1.5 'Segoe UI',sans-serif; white-space:nowrap;}
+#restart-btn {width:auto !important; min-width:0 !important; flex:0 0 auto !important; padding:6px 14px !important; min-height:32px !important; height:32px !important; border-radius:24px !important; background:#182630 !important; border:1px solid #39bea6 !important; color:#87ffe4 !important; font:600 12.5px/1 'Segoe UI',sans-serif !important; white-space:nowrap; box-shadow:none !important; transition:background .15s, border-color .15s;}
+#restart-btn:hover {background:#113732 !important; border-color:#62ead5 !important;}
 #workspace {display:grid !important; grid-template-columns:minmax(340px, 4fr) minmax(0, 7fr); gap:20px; align-items:start;}
-#workspace .panel {min-width:0 !important; gap:14px; padding:clamp(14px,1.6vw,22px); background:var(--block-background-fill); border:1px solid var(--block-border-color); border-radius:18px; box-sizing:border-box;}
+#workspace .panel {min-width:0 !important; gap:14px; padding:clamp(14px,1.6vw,22px); background:var(--block-background-fill); border:1px solid var(--block-border-color); border-radius:18px; box-sizing:border-box; overflow:visible !important;}
 #workspace h2 {font-size:18px; letter-spacing:-.3px; margin:0;}
 #workspace h2 span {display:inline-block; margin-right:10px; color:var(--color-accent); font:600 13px/1.5 monospace;}
 #workspace .form {min-width:0 !important;}
-#fields {gap:12px;}
+#fields {display:grid !important; grid-template-columns:minmax(0, 3fr) minmax(0, 2fr); gap:12px; align-items:stretch !important;}
+#fields > .param-card {height:100% !important;}
+.param-card {background:var(--block-background-fill); border:1px solid var(--block-border-color); border-radius:12px; padding:10px 12px 10px !important; gap:6px !important; overflow:visible !important; box-sizing:border-box;}
+.param-card > div, .param-card .block {border:none !important; background:transparent !important; box-shadow:none !important; padding:0 !important; overflow:visible !important;}
+.output-card {background:var(--block-background-fill); border:1px solid var(--block-border-color); border-radius:12px; padding:12px !important; gap:10px !important; box-sizing:border-box;}
+.output-card > .form, .output-card .block {border:none !important; background:transparent !important; box-shadow:none !important; padding:0 !important;}
+.output-card label:has(input[type="checkbox"]) {padding:4px 0 !important;}
 #profiles .wrap {display:grid !important; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:6px;}
 #profiles label:has(input[type=radio]) {border-radius:9px; padding:9px; font-weight:600;}
 #profiles label:has(input:checked) {background:#113732; border-color:#39bea6;}
@@ -516,8 +527,8 @@ CSS = build_font_css() + r'''
 #render {border:none; border-radius:11px; min-height:48px; background:#5de3c5; color:#072521; font-size:16px; font-weight:700;}
 #render:hover {background:#85f7db;}
 #details textarea {font:13px/1.55 Consolas,monospace; overflow-wrap:anywhere;}
-.param-head {display:flex; align-items:center; justify-content:flex-start; gap:8px; margin:2px 0 -8px; padding:0 2px; position:relative;}
-.param-title {font:600 13px/1.4 'Segoe UI',sans-serif; color:var(--body-text-color);}
+.param-head {display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0; padding:0; position:relative;}
+.param-pill {display:inline-flex; align-items:center; padding:3px 9px; border-radius:6px; background:#14866d; color:#f0fffa; font:600 12.5px/1.4 'Segoe UI',sans-serif; letter-spacing:.1px;}
 .hint-wrap {position:relative; display:inline-flex; align-items:center; cursor:help; outline:none;}
 .hint-icon {display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; background:#173d38; border:1px solid #39bea6; color:#87ffe4; font:700 13px/1 'YekanBakh','Segoe UI',Tahoma,sans-serif; transition:background .15s;}
 .hint-wrap:hover .hint-icon, .hint-wrap:focus .hint-icon {background:#245d54;}
@@ -537,16 +548,19 @@ CSS = build_font_css() + r'''
 #tag-guide .tag-row {display:flex; align-items:center; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.07);}
 #tag-guide .tag-desc {font:400 14.5px/1.95 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
 #tag-guide .tag-desc code {background:rgba(98,234,213,.14); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
-.fa-btn button, #open-out-btn, #restart-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:14.5px !important; direction:rtl;}
-@media(max-width: 880px){#workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #mast .badge {display:none;} .hint-pop {left:auto; right:0; top:26px; transform:none;}}
+.fa-btn button, #open-out-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:14.5px !important; direction:rtl;}
+@media(max-width: 880px){#workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #fields {grid-template-columns:minmax(0,1fr);} #mast-actions .badge {display:none;} .hint-pop {left:auto; right:0; top:26px; transform:none;}}
 @media(max-width: 480px){#workspace .panel {padding:10px;gap:10px;} #mast .brand {gap:9px;} #mast small{font-size:12px;}}
 '''
 
 with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
-    gr.HTML('''<div class="brand">
-        <svg viewBox="0 0 44 44" aria-hidden="true"><path d="M10 20v4m6-10v16m6-22v28m6-20v12m6-9v6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
-        <div><h1>Narration Studio</h1><small>Chatterbox Multilingual V3</small></div>
-        <div class="badge">● &nbsp; Local GPU &nbsp; / &nbsp; CUDA</div></div>''', elem_id='mast')
+    with gr.Row(elem_id='mast-row'):
+        gr.HTML('''<div class="brand">
+            <svg viewBox="0 0 44 44" aria-hidden="true"><path d="M10 20v4m6-10v16m6-22v28m6-20v12m6-9v6" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+            <div><h1>Narration Studio</h1><small>Chatterbox Multilingual V3</small></div></div>''', elem_id='mast')
+        with gr.Row(elem_id='mast-actions'):
+            restart_btn = gr.Button('↻  Restart', size='sm', elem_id='restart-btn', scale=0, min_width=95)
+            gr.HTML('<div class="badge">● &nbsp; Local GPU &nbsp; / &nbsp; CUDA</div>')
     with gr.Row(elem_id='workspace'):
         with gr.Column(min_width=0, elem_classes=['panel']):
             gr.HTML('<h2><span>01</span>Voice &amp; settings</h2>')
@@ -564,19 +578,25 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             sample_name = gr.Textbox(label='Sample Name (optional, without extension)', placeholder='Blank = reference filename')
             initial = PROFILES[DEFAULT]
             with gr.Row(elem_id='fields'):
-                lang = gr.Dropdown(choices=[(f'{name} ({code})', code) for code, name in SUPPORTED_LANGUAGES.items()], value='en', label='Output language', min_width=140, scale=3)
-                with gr.Column(min_width=100, scale=2):
+                with gr.Column(min_width=140, scale=3, elem_classes=['param-card']):
+                    gr.HTML(param_header('Output language'))
+                    lang = gr.Dropdown(choices=[(f'{name} ({code})', code) for code, name in SUPPORTED_LANGUAGES.items()], value='en', show_label=False)
+                with gr.Column(min_width=100, scale=2, elem_classes=['param-card']):
                     gr.HTML(param_header('Seed', SEED_HINT))
                     seed = gr.Number(value=initial[3], precision=0, minimum=0, maximum=2147483647, show_label=False)
-            gr.HTML(param_header('Exaggeration', EX_HINT))
-            ex = gr.Slider(0.25, 1.5, value=initial[0], step=0.05, show_label=False)
-            gr.HTML(param_header('CFG / Pace', CFG_HINT))
-            cfg = gr.Slider(0, 1, value=initial[1], step=0.05, show_label=False)
-            gr.HTML(param_header('Temperature', TEMP_HINT))
-            temp = gr.Slider(0.1, 1.2, value=initial[2], step=0.05, show_label=False)
-            out_format = gr.Dropdown(choices=list(OUTPUT_FORMATS.keys()), value=DEFAULT_FORMAT, label='Output format & bitrate')
-            normalize = gr.Checkbox(value=False, label='Normalize loudness (ffmpeg loudnorm, -16 LUFS)')
-            save_parts = gr.Checkbox(value=False, label='Also save separate part files')
+            with gr.Column(elem_classes=['param-card']):
+                gr.HTML(param_header('Exaggeration', EX_HINT))
+                ex = gr.Slider(0.25, 1.5, value=initial[0], step=0.05, show_label=False)
+            with gr.Column(elem_classes=['param-card']):
+                gr.HTML(param_header('CFG / Pace', CFG_HINT))
+                cfg = gr.Slider(0, 1, value=initial[1], step=0.05, show_label=False)
+            with gr.Column(elem_classes=['param-card']):
+                gr.HTML(param_header('Temperature', TEMP_HINT))
+                temp = gr.Slider(0.1, 1.2, value=initial[2], step=0.05, show_label=False)
+            with gr.Column(elem_classes=['output-card']):
+                out_format = gr.Dropdown(choices=list(OUTPUT_FORMATS.keys()), value=DEFAULT_FORMAT, label='Output format & bitrate')
+                normalize = gr.Checkbox(value=False, label='Normalize loudness (ffmpeg loudnorm, -16 LUFS)')
+                save_parts = gr.Checkbox(value=False, label='Also save separate part files')
         with gr.Column(min_width=0, elem_classes=['panel']):
             gr.HTML('<h2><span>02</span>Script</h2>')
             text = gr.Textbox(label='One passage per line (≤300 chars)', value=sample, lines=7, max_lines=14, elem_id='script')
@@ -602,7 +622,6 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             result = gr.Audio(label='Narration', interactive=False)
             status = gr.Textbox(label='Render details & file path', placeholder='Audio files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
             open_out_btn = gr.Button('باز کردن محل فایل خروجی', size='sm', elem_id='open-out-btn')
-            restart_btn = gr.Button('راه‌اندازی مجدد برنامه (Restart)', size='sm', elem_id='restart-btn')
             last_output_path = gr.State(None)
     text.change(script_stats, text, stats_box, queue=False, show_progress='hidden')
     for _btn, _tag in tag_buttons:
