@@ -157,9 +157,12 @@ def make_insert_js(tag):
 
 
 def open_output_location(file_path):
-    target = Path(file_path).resolve() if file_path else None
+    target = Path(os.path.normpath(str(file_path))).resolve() if file_path else None
     if target and target.is_file():
-        subprocess.Popen(['explorer.exe', f'/select,{target}'])
+        subprocess.Popen(f'explorer.exe /select,"{target}"')
+        return
+    if target and target.parent.is_dir():
+        os.startfile(str(target.parent))
         return
     out.mkdir(parents=True, exist_ok=True)
     os.startfile(str(out.resolve()))
@@ -230,6 +233,13 @@ TEMP_HINT = (
     '<b>Temperature (میزان خلاقیت و تنوع)</b><br>'
     '• <b>کم (۰.۱۰ تا ۰.۶۵):</b> اجرای باثبات‌تر، تکراری‌تر و کم‌خطا.<br>'
     '• <b>زیاد (۰.۸۰ تا ۱.۱۰):</b> تنوع بیشتر در ادا کردن جمله‌ها (برای جلوگیری از یکنواختی)، ولی خیلی بالا ممکن است ناپایدار شود.'
+)
+SEED_HINT = (
+    '<b>Seed (بذر تصادفی‌سازی)</b><br>'
+    '• عدد شروع تولید صدا را مشخص می‌کند.<br>'
+    '• <b>Seed ثابت (مثلاً ۴۲):</b> با متن و تنظیمات یکسان، خروجی تقریباً مشابه و قابل تکرار می‌گیرید.<br>'
+    '• <b>عوض کردن Seed:</b> اگر یک جمله تکراری، بی‌احساس یا دارای خطا شد، با تغییر این عدد یک اجرای متفاوت از همان متن تولید می‌شود.<br>'
+    '• <b>نکته:</b> با انتخاب پریست‌های آماده (A–H)، این عدد دوباره روی ۴۲ تنظیم می‌شود.'
 )
 
 
@@ -500,25 +510,25 @@ CSS = build_font_css() + r'''
 .param-head {display:flex; align-items:center; justify-content:flex-start; gap:8px; margin:2px 0 -8px; padding:0 2px; position:relative;}
 .param-title {font:600 13px/1.4 'Segoe UI',sans-serif; color:var(--body-text-color);}
 .hint-wrap {position:relative; display:inline-flex; align-items:center; cursor:help; outline:none;}
-.hint-icon {display:inline-flex; align-items:center; justify-content:center; width:19px; height:19px; border-radius:50%; background:#173d38; border:1px solid #39bea6; color:#87ffe4; font:700 12px/1 'YekanBakh','Segoe UI',Tahoma,sans-serif; transition:background .15s;}
+.hint-icon {display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; background:#173d38; border:1px solid #39bea6; color:#87ffe4; font:700 13px/1 'YekanBakh','Segoe UI',Tahoma,sans-serif; transition:background .15s;}
 .hint-wrap:hover .hint-icon, .hint-wrap:focus .hint-icon {background:#245d54;}
-.hint-pop {display:none; position:absolute; left:26px; top:50%; transform:translateY(-50%); width:min(320px, 72vw); padding:11px 13px; border-radius:10px; background:#0f1f24; border:1px solid #39bea6; box-shadow:0 10px 28px rgba(0,0,0,.45); color:#e6f4f1; font:400 12.5px/1.85 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; z-index:999; pointer-events:none;}
+.hint-pop {display:none; position:absolute; left:28px; top:50%; transform:translateY(-50%); width:min(380px, 82vw); padding:13px 15px; border-radius:11px; background:#0f1f24; border:1px solid #39bea6; box-shadow:0 10px 28px rgba(0,0,0,.48); color:#eefaf8; font:400 14.5px/2.05 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; z-index:999; pointer-events:none;}
 .hint-wrap:hover .hint-pop, .hint-wrap:focus .hint-pop {display:block;}
-.script-stats {margin-top:-6px; padding:9px 12px; border-radius:10px; background:rgba(17,55,50,.35); border:1px solid var(--block-border-color); font:400 12px/1.8 'YekanBakh','Segoe UI',Tahoma,sans-serif; color:var(--body-text-color);}
-.script-stats .stat-row {display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center;}
+.script-stats {margin-top:-4px; padding:11px 14px; border-radius:10px; background:rgba(17,55,50,.38); border:1px solid var(--block-border-color); font:400 14px/2 'YekanBakh','Segoe UI',Tahoma,sans-serif; color:var(--body-text-color);}
+.script-stats .stat-row {display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center;}
 .script-stats .stat-ok b {color:#62ead5;}
 .script-stats .stat-warn b {color:#facc15;}
 .script-stats .stat-err b {color:#f87171;}
-.script-stats .stat-hint {margin-top:4px; font-size:11.5px; color:var(--body-text-color-subdued);}
-.script-stats code {background:rgba(255,255,255,.08); padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; direction:ltr; unicode-bidi:embed;}
+.script-stats .stat-hint {margin-top:6px; font-size:13.5px; line-height:1.95; color:var(--body-text-color-subdued);}
+.script-stats code {background:rgba(255,255,255,.1); padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
 #tag-guide .label-wrap {direction:rtl; text-align:right; font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important;}
-#tag-guide .label-wrap span {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-weight:600; text-align:right; flex:1;}
-#tag-guide .tag-scope-note {padding:7px 10px; margin-bottom:6px; border-radius:8px; background:rgba(98,234,213,.09); border-right:3px solid #39bea6; font:400 12px/1.8 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
-#tag-guide .tag-scope-note code {background:rgba(98,234,213,.14); color:#87ffe4; padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; direction:ltr; unicode-bidi:embed;}
-#tag-guide .tag-row {display:flex; align-items:center; justify-content:space-between; gap:10px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,.06);}
-#tag-guide .tag-desc {font:400 12.5px/1.75 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
-#tag-guide .tag-desc code {background:rgba(98,234,213,.12); color:#87ffe4; padding:1px 5px; border-radius:4px; font-family:Consolas,monospace; direction:ltr; unicode-bidi:embed;}
-.fa-btn button, #open-out-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; direction:rtl;}
+#tag-guide .label-wrap span {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:15px !important; font-weight:700; text-align:right; flex:1;}
+#tag-guide .tag-scope-note {padding:10px 13px; margin-bottom:8px; border-radius:8px; background:rgba(98,234,213,.1); border-right:3px solid #39bea6; font:400 14px/2 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
+#tag-guide .tag-scope-note code {background:rgba(98,234,213,.16); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
+#tag-guide .tag-row {display:flex; align-items:center; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.07);}
+#tag-guide .tag-desc {font:400 14.5px/1.95 'YekanBakh','Segoe UI',Tahoma,sans-serif; text-align:right; color:var(--body-text-color);}
+#tag-guide .tag-desc code {background:rgba(98,234,213,.14); color:#87ffe4; padding:1px 6px; border-radius:4px; font-family:Consolas,monospace; font-size:13px; direction:ltr; unicode-bidi:embed;}
+.fa-btn button, #open-out-btn {font-family:'YekanBakh','Segoe UI',Tahoma,sans-serif !important; font-size:14.5px !important; direction:rtl;}
 @media(max-width: 880px){#workspace {grid-template-columns:minmax(0,1fr); gap:14px;} #mast .badge {display:none;} .hint-pop {left:auto; right:0; top:26px; transform:none;}}
 @media(max-width: 480px){#workspace .panel {padding:10px;gap:10px;} #mast .brand {gap:9px;} #mast small{font-size:12px;}}
 '''
@@ -546,7 +556,9 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             initial = PROFILES[DEFAULT]
             with gr.Row(elem_id='fields'):
                 lang = gr.Dropdown(choices=[(f'{name} ({code})', code) for code, name in SUPPORTED_LANGUAGES.items()], value='en', label='Output language', min_width=140, scale=3)
-                seed = gr.Number(value=initial[3], precision=0, minimum=0, maximum=2147483647, label='Seed', min_width=100, scale=2)
+                with gr.Column(min_width=100, scale=2):
+                    gr.HTML(param_header('Seed', SEED_HINT))
+                    seed = gr.Number(value=initial[3], precision=0, minimum=0, maximum=2147483647, show_label=False)
             gr.HTML(param_header('Exaggeration', EX_HINT))
             ex = gr.Slider(0.25, 1.5, value=initial[0], step=0.05, show_label=False)
             gr.HTML(param_header('CFG / Pace', CFG_HINT))
