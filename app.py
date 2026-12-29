@@ -190,7 +190,7 @@ def script_stats(text):
         f'<span class="{cls}">بلندترین خط: <b>{max_len} / 300</b> ({note})</span>'
         f'{pause_html}'
         f'</div>'
-        f'<div class="stat-hint">با زدن <code>Enter</code>، هر خط جداگانه تولید می‌شود (به‌صورت <code>part-001</code>، <code>part-002</code> و ...) و در فایل نهایی با <b>۰.۲۵ ثانیه</b> سکوت (یا مقدار <code>[pause X]</code>) به هم متصل می‌شود. خط‌های بدون متن (Enter خالی) نادیده گرفته می‌شوند.</div>'
+        f'<div class="stat-hint">با زدن <code>Enter</code> یا گذاشتن تگ‌ها، هر بخش جداگانه تولید شده و در نهایت همه‌ی بخش‌ها با <b>۰.۲۵ ثانیه</b> سکوت (یا مقدار <code>[pause X]</code>) در <b>یک فایل خروجی واحد</b> به هم متصل می‌شوند. خط‌های خالی نادیده گرفته می‌شوند.</div>'
         f'</div>'
     )
 
@@ -384,7 +384,7 @@ def save_audio(path, y, sr, out_format, normalize=False):
         raise gr.Error(f'Audio encoding failed ({out_format}): {detail}')
 
 
-def render(audio, text, lang, speaker, sample_name, out_format, normalize, profile, ex, cfg, temp, seed, batch=False):
+def render(audio, text, lang, speaker, sample_name, out_format, normalize, save_parts, profile, ex, cfg, temp, seed, batch=False):
     if batch:
         jobs = PROFILES
     else:
@@ -399,7 +399,7 @@ def render(audio, text, lang, speaker, sample_name, out_format, normalize, profi
     try:
         for name, params in jobs.items():
             print('Rendering:', name)
-            path, details = generate(audio, text, lang, *params, out_format, normalize, run, label, source, name, allow_profile_tags=not batch)
+            path, details = generate(audio, text, lang, *params, out_format, normalize, save_parts, run, label, source, name, allow_profile_tags=not batch)
             yield path, f'{name} | {details}', path
     except gr.Error:
         raise
@@ -408,7 +408,7 @@ def render(audio, text, lang, speaker, sample_name, out_format, normalize, profi
         raise gr.Error(f'{type(e).__name__}: {e}')
 
 
-def generate(audio, text, lang, ex, cfg, temp, seed, out_format, normalize, run, label, source, name, allow_profile_tags=True):
+def generate(audio, text, lang, ex, cfg, temp, seed, out_format, normalize, save_parts, run, label, source, name, allow_profile_tags=True):
     events = parse_script(text, name, (ex, cfg, temp))
     spoken = [ev for ev in events if ev[0] == 'line']
     if not audio or not spoken:
@@ -436,7 +436,7 @@ def generate(audio, text, lang, ex, cfg, temp, seed, out_format, normalize, run,
         run.mkdir(parents=True, exist_ok=True)
         settings = dict(
             sample=source, speaker=label, profile=name, text=text, language=lang,
-            output_format=out_format, normalize_loudness=bool(normalize),
+            output_format=out_format, normalize_loudness=bool(normalize), save_parts=bool(save_parts),
             exaggeration=ex, cfg_weight=cfg, temperature=temp, seed=seed
         )
         base = f'{source}_{label}_{slug}'
@@ -473,7 +473,7 @@ def generate(audio, text, lang, ex, cfg, temp, seed, out_format, normalize, run,
                     pieces.append(np.zeros(int(model.sr * gap), dtype=np.float32))
             pending_pause = None
             pieces.append(y)
-            if len(spoken) > 1:
+            if save_parts and len(spoken) > 1:
                 save_audio(run / f'{stem}_part-{part_idx:03}.{ext}', y, model.sr, out_format, normalize)
     finally:
         if tmp_wav is not None:
@@ -567,6 +567,7 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             temp = gr.Slider(0.1, 1.2, value=initial[2], step=0.05, show_label=False)
             out_format = gr.Dropdown(choices=list(OUTPUT_FORMATS.keys()), value=DEFAULT_FORMAT, label='Output format & bitrate')
             normalize = gr.Checkbox(value=False, label='Normalize loudness (ffmpeg loudnorm, -16 LUFS)')
+            save_parts = gr.Checkbox(value=False, label='Also save separate part files')
         with gr.Column(min_width=0, elem_classes=['panel']):
             gr.HTML('<h2><span>02</span>Script</h2>')
             text = gr.Textbox(label='One passage per line (≤300 chars)', value=sample, lines=7, max_lines=14, elem_id='script')
@@ -605,7 +606,7 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
     profile.input(apply_profile, profile, controls, queue=False, show_progress='hidden', trigger_mode='always_last')
     for field in controls:
         field.input(lambda: 'Custom', None, profile, queue=False, show_progress='hidden')
-    inputs = [audio, text, lang, speaker, sample_name, out_format, normalize, profile, *controls]
+    inputs = [audio, text, lang, speaker, sample_name, out_format, normalize, save_parts, profile, *controls]
     for action, is_batch in [(button, False), (batch_button, True)]:
         action.click(render, [*inputs, gr.State(is_batch)], [result, status, last_output_path], concurrency_id='gpu', concurrency_limit=1)
 ui.launch(server_name='127.0.0.1', server_port=7860, share=False, inbrowser=True, show_error=True,
