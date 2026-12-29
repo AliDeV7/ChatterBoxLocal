@@ -12,6 +12,8 @@ from chatterbox.mtl_tts import ChatterboxMultilingualTTS as TTS, SUPPORTED_LANGU
 root = Path(__file__).resolve().parent
 out = root / 'outputs'
 out.mkdir(exist_ok=True)
+voices_dir = root / 'voices'
+voices_dir.mkdir(exist_ok=True)
 ref = root / 'reference.wav'
 sample = "What if everything you knew about the universe was wrong? For centuries, humanity has been searching for answers to some of the greatest mysteries of existence. But what we're about to discover might change everything."
 print('GPU:', torch.cuda.get_device_name(0))
@@ -39,6 +41,111 @@ OUTPUT_FORMATS = {
     'MP3 · 320k':            ('mp3', '320k'),
 }
 DEFAULT_FORMAT = 'WAV (Lossless 24-bit)'
+
+# Map lowercase tag aliases (e.g. [D], [calm], [expressive]) to profile names.
+TAG_ALIASES = {}
+for _pname in PROFILES:
+    _letter, _label = [p.strip() for p in _pname.split('·', 1)]
+    TAG_ALIASES[_letter.lower()] = _pname
+    TAG_ALIASES[_label.lower()] = _pname
+    TAG_ALIASES[_pname.lower()] = _pname
+TAG_ALIASES['calm'] = 'C · Calm Narrator'
+TAG_ALIASES['doc'] = 'F · Documentary'
+TAG_ALIASES['zero'] = 'E · Zero CFG'
+TAG_ALIASES['custom'] = 'Custom'
+
+AUDIO_EXTS = {'.wav', '.mp3', '.ogg', '.flac', '.m4a', '.3gp', '.aac', '.opus'}
+PAUSE_RE = re.compile(r'\[pause[:\s]+(\d+(?:\.\d+)?)\s*(ms|s)?\]', re.IGNORECASE)
+TAG_RE = re.compile(r'^\[([^\]]+)\]\s*')
+
+
+def list_saved_voices():
+    if not voices_dir.is_dir():
+        return []
+    return sorted(p.name for p in voices_dir.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTS)
+
+
+def save_voice_sample(audio, voice_name):
+    if not audio:
+        raise gr.Error('Upload or record a reference voice first.')
+    stem = safe_name(voice_name or Path(audio).stem, 'VoiceSample', 48)
+    target = voices_dir / f'{stem}.wav'
+    audio_path, tmp_wav = prepare_audio(audio)
+    try:
+        data, sr = sf.read(audio_path, dtype='float32')
+        sf.write(target, data, sr, subtype='PCM_24')
+    finally:
+        if tmp_wav is not None:
+            tmp_wav.unlink(missing_ok=True)
+    choices = list_saved_voices()
+    return gr.update(choices=choices, value=target.name), f'Saved sample: {target.name}'
+
+
+def load_saved_voice(filename):
+    if not filename:
+        return gr.skip()
+    path = voices_dir / filename
+    if not path.is_file():
+        raise gr.Error(f'Saved sample not found: {filename}')
+    return str(path)
+
+
+def delete_saved_voice(filename):
+    if not filename:
+        raise gr.Error('Select a saved sample to delete.')
+    path = voices_dir / filename
+    if path.is_file():
+        path.unlink()
+    choices = list_saved_voices()
+    return gr.update(choices=choices, value=None), f'Deleted sample: {filename}'
+
+
+def parse_script(text, default_profile, default_params):
+    """Parse lines with optional [A]-[H]/[Calm]/[Custom] profile tags and [pause 0.8] tags.
+    Returns a list of ('pause', seconds) and ('line', text, profile_name, (ex, cfg, temp)).
+    """
+    events = []
+    cur_profile = default_profile
+    cur_params = default_params  # (ex, cfg, temp)
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        # Handle leading profile tag(s) like [D] or [Calm]
+        while True:
+            m = TAG_RE.match(line)
+            if not m:
+                break
+            token = m.group(1).strip().lower()
+            if token in TAG_ALIASES:
+                target_profile = TAG_ALIASES[token]
+                cur_profile = target_profile
+                if target_profile == 'Custom':
+                    cur_params = default_params
+                else:
+                    p = PROFILES[target_profile]
+                    cur_params = (p[0], p[1], p[2])
+                line = line[m.end():].strip()
+                continue
+            break
+        if not line:
+            continue
+        # Split inline [pause ...] tags in order
+        pos = 0
+        for pm in PAUSE_RE.finditer(line):
+            before = line[pos:pm.start()].strip()
+            if before:
+                events.append(('line', before, cur_profile, cur_params))
+            val = float(pm.group(1))
+            unit = (pm.group(2) or 's').lower()
+            secs = val / 1000.0 if unit == 'ms' else val
+            secs = max(0.0, min(10.0, secs))
+            events.append(('pause', secs))
+            pos = pm.end()
+        tail = line[pos:].strip()
+        if tail:
+            events.append(('line', tail, cur_profile, cur_params))
+    return events
 
 
 def apply_profile(name):
@@ -100,25 +207,30 @@ def prepare_audio(audio):
     return str(tmp_wav), tmp_wav
 
 
-def save_audio(path, y, sr, out_format):
+def save_audio(path, y, sr, out_format, normalize=False):
     ext, bitrate = OUTPUT_FORMATS.get(out_format, ('wav', None))
-    if ext == 'wav':
+    if ext == 'wav' and not normalize:
         sf.write(path, y, sr, subtype='PCM_24')
         return
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
-        raise gr.Error(f'Cannot save {out_format}: ffmpeg was not found.')
+        reason = f'Cannot save {out_format}' if ext != 'wav' else 'Cannot normalize loudness'
+        raise gr.Error(f'{reason}: ffmpeg was not found.')
     tmp_dir = root / 'temp'
     tmp_dir.mkdir(exist_ok=True, parents=True)
     fd, tmp_name = tempfile.mkstemp(prefix='chatter_out_', suffix='.wav', dir=tmp_dir)
     os.close(fd)
     tmp_wav = Path(tmp_name)
+    cmd = [ffmpeg, '-y', '-i', str(tmp_wav), '-vn']
+    if normalize:
+        cmd += ['-af', 'loudnorm=I=-16:TP=-1.5:LRA=11']
+    if ext == 'mp3':
+        cmd += ['-ar', '48000', '-codec:a', 'libmp3lame', '-b:a', bitrate, str(path)]
+    else:
+        cmd += ['-ar', str(sr), '-codec:a', 'pcm_s24le', str(path)]
     try:
         sf.write(tmp_wav, y, sr, subtype='PCM_24')
-        res = subprocess.run(
-            [ffmpeg, '-y', '-i', str(tmp_wav), '-vn', '-ar', '48000', '-codec:a', 'libmp3lame', '-b:a', bitrate, str(path)],
-            capture_output=True, text=True, encoding='utf-8', errors='replace'
-        )
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
     except Exception as e:
         Path(path).unlink(missing_ok=True)
         raise gr.Error(f'Failed to encode {out_format}: {e}')
@@ -130,7 +242,7 @@ def save_audio(path, y, sr, out_format):
         raise gr.Error(f'Audio encoding failed ({out_format}): {detail}')
 
 
-def render(audio, text, lang, speaker, sample_name, out_format, profile, ex, cfg, temp, seed, batch=False):
+def render(audio, text, lang, speaker, sample_name, out_format, normalize, profile, ex, cfg, temp, seed, batch=False):
     if batch:
         jobs = PROFILES
     else:
@@ -145,7 +257,7 @@ def render(audio, text, lang, speaker, sample_name, out_format, profile, ex, cfg
     try:
         for name, params in jobs.items():
             print('Rendering:', name)
-            path, details = generate(audio, text, lang, *params, out_format, run, label, source, name)
+            path, details = generate(audio, text, lang, *params, out_format, normalize, run, label, source, name, allow_profile_tags=not batch)
             yield path, f'{name} | {details}'
     except gr.Error:
         raise
@@ -154,15 +266,16 @@ def render(audio, text, lang, speaker, sample_name, out_format, profile, ex, cfg
         raise gr.Error(f'{type(e).__name__}: {e}')
 
 
-def generate(audio, text, lang, ex, cfg, temp, seed, out_format, run, label, source, name):
-    lines = [s.strip() for s in text.splitlines() if s.strip()]
-    if not audio or not lines:
+def generate(audio, text, lang, ex, cfg, temp, seed, out_format, normalize, run, label, source, name, allow_profile_tags=True):
+    events = parse_script(text, name, (ex, cfg, temp))
+    spoken = [ev for ev in events if ev[0] == 'line']
+    if not audio or not spoken:
         raise gr.Error('Select your own reference recording and enter text.')
-    if any(len(s) > 300 for s in lines):
+    if any(len(ev[1]) > 300 for ev in spoken):
         raise gr.Error('Split long paragraphs into lines of at most 300 characters.')
     ext, _ = OUTPUT_FORMATS.get(out_format, ('wav', None))
-    if ext != 'wav' and not find_ffmpeg():
-        raise gr.Error(f'Cannot save {out_format}: ffmpeg was not found.')
+    if (ext != 'wav' or normalize) and not find_ffmpeg():
+        raise gr.Error(f'Cannot use {out_format} / loudness normalization: ffmpeg was not found.')
     seed = int(seed or 0)
     random.seed(seed)
     np.random.seed(seed % 2**32)
@@ -170,41 +283,64 @@ def generate(audio, text, lang, ex, cfg, temp, seed, out_format, run, label, sou
     start = time.perf_counter()
     torch.cuda.reset_peak_memory_stats()
     audio_path, tmp_wav = prepare_audio(audio)
+    pieces = []
+    part_idx = 0
+    current_ex = None
     try:
-        model.prepare_conditionals(audio_path, exaggeration=ex)
+        first_ex = spoken[0][3][0] if allow_profile_tags else ex
+        model.prepare_conditionals(audio_path, exaggeration=first_ex)
+        current_ex = first_ex
+        slug = name.replace(' · ', '-').replace(' ', '-')
+        run.mkdir(parents=True, exist_ok=True)
+        settings = dict(
+            sample=source, speaker=label, profile=name, text=text, language=lang,
+            output_format=out_format, normalize_loudness=bool(normalize),
+            exaggeration=ex, cfg_weight=cfg, temperature=temp, seed=seed
+        )
+        base = f'{source}_{label}_{slug}'
+        index = 1
+        while True:
+            stem = base if index == 1 else f'{base}_{index:02}'
+            target = run / f'{stem}.{ext}'
+            if not target.exists() and not any(run.glob(f'{stem}_part-*.*')):
+                try:
+                    with (run / f'{stem}.json').open('x', encoding='utf8') as f:
+                        json.dump(settings, f, indent=2, ensure_ascii=False)
+                    break
+                except FileExistsError:
+                    pass
+            index += 1
+        pending_pause = None
+        for ev in events:
+            if ev[0] == 'pause':
+                pending_pause = ev[1]
+                continue
+            _, line, line_profile, (line_ex, line_cfg, line_temp) = ev
+            if not allow_profile_tags:
+                line_profile, line_ex, line_cfg, line_temp = name, ex, cfg, temp
+            if line_ex != current_ex:
+                model.prepare_conditionals(audio_path, exaggeration=line_ex)
+                current_ex = line_ex
+            part_idx += 1
+            print(f'Generating {part_idx}/{len(spoken)} [{line_profile}]')
+            y = model.generate(line, language_id=lang, exaggeration=line_ex, cfg_weight=line_cfg, temperature=line_temp).detach().cpu().numpy().reshape(-1)
+            y = y * (0.98 / max(0.98, float(np.max(np.abs(y)))))
+            if pieces:
+                gap = 0.25 if pending_pause is None else pending_pause
+                if gap > 0:
+                    pieces.append(np.zeros(int(model.sr * gap), dtype=np.float32))
+            pending_pause = None
+            pieces.append(y)
+            if len(spoken) > 1:
+                save_audio(run / f'{stem}_part-{part_idx:03}.{ext}', y, model.sr, out_format, normalize)
     finally:
         if tmp_wav is not None:
             tmp_wav.unlink(missing_ok=True)
-    slug = name.replace(' · ', '-').replace(' ', '-')
-    run.mkdir(parents=True, exist_ok=True)
-    settings = dict(sample=source, speaker=label, profile=name, text=text, language=lang, output_format=out_format, exaggeration=ex, cfg_weight=cfg, temperature=temp, seed=seed)
-    base = f'{source}_{label}_{slug}'
-    index = 1
-    while True:
-        stem = base if index == 1 else f'{base}_{index:02}'
-        target = run / f'{stem}.{ext}'
-        if not target.exists() and not any(run.glob(f'{stem}_part-*.*')):
-            try:
-                with (run / f'{stem}.json').open('x', encoding='utf8') as f:
-                    json.dump(settings, f, indent=2, ensure_ascii=False)
-                break
-            except FileExistsError:
-                pass
-        index += 1
-    pieces = []
-    for n, line in enumerate(lines, 1):
-        print(f'Generating {n}/{len(lines)}')
-        y = model.generate(line, language_id=lang, exaggeration=ex, cfg_weight=cfg, temperature=temp).detach().cpu().numpy().reshape(-1)
-        y = y * (0.98 / max(0.98, float(np.max(np.abs(y)))))
-        if pieces:
-            pieces.append(np.zeros(int(model.sr * 0.25), dtype=np.float32))
-        pieces.append(y)
-        if len(lines)>1:
-            save_audio(run/f'{stem}_part-{n:03}.{ext}', y, model.sr, out_format)
-    save_audio(target, np.concatenate(pieces), model.sr, out_format)
+    save_audio(target, np.concatenate(pieces), model.sr, out_format, normalize)
     size_kb = target.stat().st_size / 1024
     size_str = f'{size_kb/1024:.2f} MB' if size_kb >= 1024 else f'{size_kb:.0f} KB'
-    return str(target), f'{time.perf_counter()-start:.1f} s | {size_str} ({out_format}) | Peak PyTorch allocation: {torch.cuda.max_memory_allocated()/2**30:.2f} GiB | {target}'
+    norm_tag = ' | loudnorm' if normalize else ''
+    return str(target), f'{time.perf_counter()-start:.1f} s | {size_str} ({out_format}){norm_tag} | Peak PyTorch allocation: {torch.cuda.max_memory_allocated()/2**30:.2f} GiB | {target}'
 
 
 CSS = r'''
@@ -242,6 +378,15 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
         with gr.Column(min_width=0, elem_classes=['panel']):
             gr.HTML('<h2><span>01</span>Voice &amp; settings</h2>')
             audio = gr.Audio(value=str(ref) if ref.exists() else None, type='filepath', label='Reference voice', sources=['upload','microphone'])
+            with gr.Accordion('Saved reference samples (Style Bank)', open=False):
+                with gr.Row():
+                    saved_voice = gr.Dropdown(choices=list_saved_voices(), value=None, label='Select saved sample', scale=3, min_width=140)
+                    refresh_voices_btn = gr.Button('Refresh', scale=1, min_width=70)
+                with gr.Row():
+                    save_voice_name = gr.Textbox(label='Save current as', placeholder='e.g. Ali-Calm', scale=3, min_width=120)
+                    save_voice_btn = gr.Button('Save', scale=1, min_width=65)
+                delete_voice_btn = gr.Button('Delete selected', size='sm')
+                voice_bank_status = gr.Markdown('')
             speaker = gr.Textbox(label='Speaker ID (optional, for filenames)', placeholder='e.g. Ali-01')
             sample_name = gr.Textbox(label='Sample Name (optional, without extension)', placeholder='Blank = reference filename')
             initial = PROFILES[DEFAULT]
@@ -252,20 +397,25 @@ with gr.Blocks(title='ChatterLocal | Narration Studio') as ui:
             cfg = gr.Slider(0, 1, value=initial[1], step=0.05, label='CFG / Pace')
             temp = gr.Slider(0.1, 1.2, value=initial[2], step=0.05, label='Temperature')
             out_format = gr.Dropdown(choices=list(OUTPUT_FORMATS.keys()), value=DEFAULT_FORMAT, label='Output format & bitrate')
+            normalize = gr.Checkbox(value=False, label='Normalize loudness (ffmpeg loudnorm, -16 LUFS)')
         with gr.Column(min_width=0, elem_classes=['panel']):
             gr.HTML('<h2><span>02</span>Script</h2>')
-            text = gr.Textbox(label='One passage per line · Up to 300 characters per line', value=sample, lines=7, max_lines=14, elem_id='script')
+            text = gr.Textbox(label='One passage per line (≤300 chars) · Tags: [A]–[H], [Calm], [pause 0.8]', value=sample, lines=7, max_lines=14, elem_id='script')
             profile = gr.Radio([*PROFILES, 'Custom'], value=DEFAULT, label='Voice profile · Presets reset seed to 42', elem_id='profiles')
             button = gr.Button('Generate & save audio', variant='primary', elem_id='render')
             batch_button = gr.Button('Generate & save ALL 8 presets (A–H)')
             gr.HTML('<h2><span>03</span>Latest render</h2>')
             result = gr.Audio(label='Narration', interactive=False)
             status = gr.Textbox(label='Render details & file path', placeholder='Audio files are saved in the outputs folder.', lines=2, max_lines=4, interactive=False, elem_id='details')
+    saved_voice.input(load_saved_voice, saved_voice, audio, queue=False, show_progress='hidden')
+    refresh_voices_btn.click(lambda: gr.update(choices=list_saved_voices()), None, saved_voice, queue=False, show_progress='hidden')
+    save_voice_btn.click(save_voice_sample, [audio, save_voice_name], [saved_voice, voice_bank_status], queue=False)
+    delete_voice_btn.click(delete_saved_voice, saved_voice, [saved_voice, voice_bank_status], queue=False)
     controls = [ex, cfg, temp, seed]
     profile.input(apply_profile, profile, controls, queue=False, show_progress='hidden', trigger_mode='always_last')
     for field in controls:
         field.input(lambda: 'Custom', None, profile, queue=False, show_progress='hidden')
-    inputs = [audio, text, lang, speaker, sample_name, out_format, profile, *controls]
+    inputs = [audio, text, lang, speaker, sample_name, out_format, normalize, profile, *controls]
     for action, is_batch in [(button, False), (batch_button, True)]:
         action.click(render, [*inputs, gr.State(is_batch)], [result, status], concurrency_id='gpu', concurrency_limit=1)
 ui.launch(server_name='127.0.0.1', server_port=7860, share=False, inbrowser=True, show_error=True,
