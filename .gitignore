@@ -361,3 +361,27 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# --- ChatterLocal (Python / Models / Outputs / Local Data) ---
+.venv/
+__pycache__/
+*.py[cod]
+cache/
+models/
+outputs/
+temp/
+wheels/
+voices/
+reference.wav
+
+# Large model weights, wheels, and local audio files
+*.safetensors
+*.pt
+*.pth
+*.whl
+*.wav
+*.mp3
+*.ogg
+*.m4a
+*.flac
+*.3gp
